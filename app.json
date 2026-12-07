@@ -1,0 +1,84 @@
+{
+  "expo": {
+    "name": "YourDay",
+    "slug": "yourday",
+    "version": "1.0.0",
+    "scheme": "yourday",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FDFBF7",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FDFBF7"
+    },
+    "ios": {
+      "bundleIdentifier": "app.yourday.private",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture photo and video MyDays",
+        "NSMicrophoneUsageDescription": "Record voice memo MyDays",
+        "NSPhotoLibraryUsageDescription": "Import photos and videos into YourDay",
+        "NSPhotoLibraryAddUsageDescription": "Save your memories to your library",
+        "NSFaceIDUsageDescription": "Unlock YourDay private notebook"
+      }
+    },
+    "android": {
+      "package": "app.yourday.private",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FDFBF7"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-font",
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Unlock YourDay private notebook"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Import photos into YourDay",
+          "cameraPermission": "Capture photo MyDays"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Capture photo and video MyDays"
+        }
+      ]
+    ],
+    "extra": {
+      "motto": "This app belongs to you, and for you only.",
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "a00f5e3c-447d-4062-bfab-495cf4dbc3d0"
+      }
+    },
+    "owner": "auserwithspecialneeds"
+  }
+}
