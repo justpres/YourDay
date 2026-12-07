@@ -290,6 +290,73 @@ export function formatLocalDateKey(timestampMs: number): string {
   return `${year}-${month}-${day}`;
 }
 
+function computeMoodInsights(memos: MemoRecord[]): MoodInsightSummary {
+  const tagCounts = new Map<string, number>();
+  const moodDistributionMap = new Map<string, number>();
+  const dayScores = new Map<string, { total: number; count: number }>();
+  const bucketScores = new Map<TimeOfDayBucket, { total: number; count: number }>([
+    ['morning', { total: 0, count: 0 }],
+    ['afternoon', { total: 0, count: 0 }],
+    ['evening', { total: 0, count: 0 }],
+    ['late_night', { total: 0, count: 0 }],
+  ]);
+
+  const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  for (const memo of memos) {
+    for (const tag of memo.tags) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+    }
+    if (memo.mood) {
+      moodDistributionMap.set(memo.mood, (moodDistributionMap.get(memo.mood) ?? 0) + 1);
+    }
+    const safeScore = Number.isFinite(memo.sentimentScore) ? memo.sentimentScore : 0;
+    const dayName = weekdays[new Date(memo.createdAt).getDay()];
+    const dayStat = dayScores.get(dayName) ?? { total: 0, count: 0 };
+    dayStat.total += safeScore;
+    dayStat.count += 1;
+    dayScores.set(dayName, dayStat);
+
+    const bucket = getTimeBucketForTimestamp(memo.createdAt);
+    const bucketStat = bucketScores.get(bucket)!;
+    bucketStat.total += safeScore;
+    bucketStat.count += 1;
+  }
+
+  let lightestDayOfWeek: string | null = null;
+  let bestDayAvg = -Infinity;
+  for (const [day, stats] of dayScores.entries()) {
+    const avg = stats.total / stats.count;
+    if (avg > bestDayAvg) {
+      bestDayAvg = avg;
+      lightestDayOfWeek = day;
+    }
+  }
+
+  let lightestTimeOfDay: TimeOfDayBucket | null = null;
+  let bestBucketAvg = -Infinity;
+  for (const [bucket, stats] of bucketScores.entries()) {
+    if (stats.count === 0) continue;
+    const avg = stats.total / stats.count;
+    if (avg > bestBucketAvg) {
+      bestBucketAvg = avg;
+      lightestTimeOfDay = bucket;
+    }
+  }
+
+  const topTags = Array.from(tagCounts.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
+  return {
+    momentsThisMonth: memos.length,
+    lightestDayOfWeek,
+    lightestTimeOfDay,
+    topTags,
+    moodDistribution: Object.fromEntries(moodDistributionMap),
+  };
+}
+
 export interface YourDayStore extends IPatternMemoSource {
   init(): void;
   insertMemo(memo: MemoRecord): void;
@@ -331,27 +398,43 @@ export class SQLiteYourDayStore implements YourDayStore {
     if (this.initialized) return;
     this.initialized = true;
     try {
-      this.db.execSync('PRAGMA journal_mode = WAL;');
-    } catch {
-      // Some Android filesystems ignore WAL pragma; continue safely
-    }
-    this.db.execSync(SCHEMA_SQL);
-    const botCount = this.db.getFirstSync<{ count: number }>(
-      'SELECT COUNT(*) as count FROM squad_bots',
-    );
-    if (!botCount || botCount.count === 0) {
-      for (const bot of DEFAULT_SQUAD_BOTS) {
-        this.upsertSquadBot(bot);
+      try {
+        this.db.execSync('PRAGMA journal_mode = WAL;');
+      } catch {
+        // Some Android filesystems ignore WAL pragma; continue safely
       }
-    }
-    const settingsRow = this.db.getFirstSync<{ value_json: string }>(
-      "SELECT value_json FROM app_settings WHERE key = 'settings'",
-    );
-    if (!settingsRow) {
-      this.db.runSync(
-        "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('settings', ?)",
-        JSON.stringify(DEFAULT_APP_SETTINGS),
+      this.db.execSync(SCHEMA_SQL);
+      const seededRow = this.db.getFirstSync<{ value_json: string }>(
+        "SELECT value_json FROM app_settings WHERE key = 'bots_seeded'",
       );
+      if (!seededRow) {
+        const botCount = this.db.getFirstSync<{ count: number }>(
+          'SELECT COUNT(*) as count FROM squad_bots',
+        );
+        if (!botCount || botCount.count === 0) {
+          this.db.withTransactionSync(() => {
+            for (const bot of DEFAULT_SQUAD_BOTS) {
+              this.upsertSquadBot(bot);
+            }
+          });
+        }
+        this.db.runSync(
+          "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('bots_seeded', ?)",
+          JSON.stringify(true),
+        );
+      }
+      const settingsRow = this.db.getFirstSync<{ value_json: string }>(
+        "SELECT value_json FROM app_settings WHERE key = 'settings'",
+      );
+      if (!settingsRow) {
+        this.db.runSync(
+          "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('settings', ?)",
+          JSON.stringify(DEFAULT_APP_SETTINGS),
+        );
+      }
+    } catch (error) {
+      this.initialized = false;
+      throw error;
     }
   }
 
@@ -395,8 +478,8 @@ export class SQLiteYourDayStore implements YourDayStore {
       memo.dominantColor ?? null,
       memo.brightness ?? null,
       memo.warmth ?? null,
-      memo.sentimentScore,
-      memo.detectedEmotion,
+      Number.isFinite(memo.sentimentScore) ? memo.sentimentScore : 0,
+      memo.detectedEmotion || 'neutral',
     );
   }
 
@@ -432,6 +515,7 @@ export class SQLiteYourDayStore implements YourDayStore {
     const rows = this.db.getAllSync<MemoRow>(
       `SELECT * FROM memos
        WHERE burned_at IS NULL
+         AND is_burn_mode = 0
          AND (is_time_capsule = 0 OR (capsule_unlock_at IS NOT NULL AND capsule_unlock_at <= ?))
        ORDER BY created_at DESC`,
       nowMs,
@@ -440,7 +524,9 @@ export class SQLiteYourDayStore implements YourDayStore {
     if (options?.tag) {
       const normalizedTag = options.tag.trim().toLowerCase().replace(/^#/, '');
       memos = memos.filter(
-        (m) => m.tags.includes(normalizedTag) || m.visionTags.includes(normalizedTag),
+        (m) =>
+          m.tags.some((t) => t.toLowerCase() === normalizedTag) ||
+          m.visionTags.some((t) => t.toLowerCase() === normalizedTag),
       );
     }
     if (options?.search && options.search.trim().length > 0) {
@@ -457,11 +543,23 @@ export class SQLiteYourDayStore implements YourDayStore {
   }
 
   getMemosInMonth(year: number, monthIndex0: number, nowMs = Date.now()): MemoRecord[] {
+    this.init();
+    this.purgeExpiredBurnMemos(nowMs);
     const start = new Date(year, monthIndex0, 1, 0, 0, 0, 0).getTime();
     const end = new Date(year, monthIndex0 + 1, 1, 0, 0, 0, 0).getTime();
-    return this.getAllArchivedMemos({ nowMs }).filter(
-      (m) => m.createdAt >= start && m.createdAt < end,
+    const rows = this.db.getAllSync<MemoRow>(
+      `SELECT * FROM memos
+       WHERE burned_at IS NULL
+         AND is_burn_mode = 0
+         AND created_at >= ?
+         AND created_at < ?
+         AND (is_time_capsule = 0 OR (capsule_unlock_at IS NOT NULL AND capsule_unlock_at <= ?))
+       ORDER BY created_at DESC`,
+      start,
+      end,
+      nowMs,
     );
+    return rows.map(rowToMemo);
   }
 
   getOnThisDayMemos(nowMs = Date.now()): MemoRecord[] {
@@ -529,8 +627,25 @@ export class SQLiteYourDayStore implements YourDayStore {
     deleteLocalMediaFile(existing.mediaUri);
     deleteLocalMediaFile(existing.thumbnailUri);
     deleteLocalMediaFile(existing.audioUri);
-    this.db.runSync('DELETE FROM bot_reactions WHERE memo_id = ?', memoId);
-    this.db.runSync('DELETE FROM memos WHERE id = ?', memoId);
+    this.db.withTransactionSync(() => {
+      this.db.runSync('DELETE FROM bot_reactions WHERE memo_id = ?', memoId);
+      this.db.runSync('DELETE FROM memos WHERE id = ?', memoId);
+      const highlightRows = this.db.getAllSync<HighlightRow>('SELECT * FROM highlights');
+      for (const row of highlightRows) {
+        const memoIds = safeJsonParse<string[]>(row.memo_ids_json, []);
+        const filtered = memoIds.filter((id) => id !== memoId);
+        const coverChanged = row.cover_memo_id === memoId;
+        if (filtered.length !== memoIds.length || coverChanged) {
+          const nextCover = coverChanged ? (filtered[0] ?? null) : row.cover_memo_id;
+          this.db.runSync(
+            'UPDATE highlights SET memo_ids_json = ?, cover_memo_id = ? WHERE id = ?',
+            JSON.stringify(filtered),
+            nextCover,
+            row.id,
+          );
+        }
+      }
+    });
     return true;
   }
 
@@ -589,27 +704,30 @@ export class SQLiteYourDayStore implements YourDayStore {
 
   insertBotReactions(reactions: BotReaction[]): void {
     this.init();
-    for (const r of reactions) {
-      this.db.runSync(
-        `INSERT OR REPLACE INTO bot_reactions (
-          id, memo_id, bot_id, viewed_at, emoji, note_text, template_id,
-          poll_vote_index, slider_value, prompt_reply
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        r.id,
-        r.memoId,
-        r.botId,
-        r.viewedAt,
-        r.emoji,
-        r.noteText ?? null,
-        r.templateId ?? null,
-        r.pollVoteIndex ?? null,
-        r.sliderValue ?? null,
-        r.promptReply ?? null,
-      );
-      if (r.templateId) {
-        this.recordTemplateUsage(r.botId, r.templateId, r.viewedAt);
+    if (reactions.length === 0) return;
+    this.db.withTransactionSync(() => {
+      for (const r of reactions) {
+        this.db.runSync(
+          `INSERT OR REPLACE INTO bot_reactions (
+            id, memo_id, bot_id, viewed_at, emoji, note_text, template_id,
+            poll_vote_index, slider_value, prompt_reply
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          r.id,
+          r.memoId,
+          r.botId,
+          r.viewedAt,
+          r.emoji,
+          r.noteText ?? null,
+          r.templateId ?? null,
+          r.pollVoteIndex ?? null,
+          r.sliderValue ?? null,
+          r.promptReply ?? null,
+        );
+        if (r.templateId) {
+          this.recordTemplateUsage(r.botId, r.templateId, r.viewedAt);
+        }
       }
-    }
+    });
   }
 
   getReactionsForMemo(memoId: string, nowMs = Date.now()): BotReaction[] {
@@ -711,8 +829,13 @@ export class SQLiteYourDayStore implements YourDayStore {
     this.init();
     const rows = this.db.getAllSync<MemoRow>(
       `SELECT * FROM memos
-       WHERE burned_at IS NULL AND created_at < ?
+       WHERE burned_at IS NULL
+         AND created_at < ?
+         AND (is_burn_mode = 0 OR expires_at > ?)
+         AND (is_time_capsule = 0 OR (capsule_unlock_at IS NOT NULL AND capsule_unlock_at <= ?))
        ORDER BY created_at DESC LIMIT ?`,
+      beforeMs,
+      beforeMs,
       beforeMs,
       limit,
     );
@@ -722,7 +845,14 @@ export class SQLiteYourDayStore implements YourDayStore {
   async getLatestMemoTimestamp(beforeMs: number): Promise<number | null> {
     this.init();
     const row = this.db.getFirstSync<{ created_at: number }>(
-      'SELECT created_at FROM memos WHERE burned_at IS NULL AND created_at < ? ORDER BY created_at DESC LIMIT 1',
+      `SELECT created_at FROM memos
+       WHERE burned_at IS NULL
+         AND created_at < ?
+         AND (is_burn_mode = 0 OR expires_at > ?)
+         AND (is_time_capsule = 0 OR (capsule_unlock_at IS NOT NULL AND capsule_unlock_at <= ?))
+       ORDER BY created_at DESC LIMIT 1`,
+      beforeMs,
+      beforeMs,
       beforeMs,
     );
     return row ? row.created_at : null;
@@ -731,91 +861,35 @@ export class SQLiteYourDayStore implements YourDayStore {
   async countTopicsSince(sinceMs: number, beforeMs: number): Promise<Record<string, number>> {
     this.init();
     const rows = this.db.getAllSync<MemoRow>(
-      'SELECT * FROM memos WHERE burned_at IS NULL AND created_at >= ? AND created_at < ?',
+      `SELECT * FROM memos
+       WHERE burned_at IS NULL
+         AND created_at >= ?
+         AND created_at < ?
+         AND (is_burn_mode = 0 OR expires_at > ?)
+         AND (is_time_capsule = 0 OR (capsule_unlock_at IS NOT NULL AND capsule_unlock_at <= ?))`,
       sinceMs,
       beforeMs,
+      beforeMs,
+      beforeMs,
     );
-    const counts: Record<string, number> = {};
+    const counts = new Map<string, number>();
     for (const row of rows) {
       const memo = rowToMemo(row);
       const uniqueTopics = new Set([...memo.tags, ...memo.visionTags]);
       for (const topic of uniqueTopics) {
-        counts[topic] = (counts[topic] ?? 0) + 1;
+        counts.set(topic, (counts.get(topic) ?? 0) + 1);
       }
     }
-    return counts;
+    return Object.fromEntries(counts);
   }
 
-  async countMomentsInMonth(year: number, monthIndex0: number): Promise<number> {
-    return this.getMemosInMonth(year, monthIndex0).length;
+  async countMomentsInMonth(year: number, monthIndex0: number, nowMs?: number): Promise<number> {
+    return this.getMemosInMonth(year, monthIndex0, nowMs).length;
   }
 
   getMoodInsights(year: number, monthIndex0: number, nowMs = Date.now()): MoodInsightSummary {
     const memos = this.getMemosInMonth(year, monthIndex0, nowMs);
-    const tagCounts: Record<string, number> = {};
-    const moodDistribution: Record<string, number> = {};
-    const dayScores: Record<string, { total: number; count: number }> = {};
-    const bucketScores: Record<TimeOfDayBucket, { total: number; count: number }> = {
-      morning: { total: 0, count: 0 },
-      afternoon: { total: 0, count: 0 },
-      evening: { total: 0, count: 0 },
-      late_night: { total: 0, count: 0 },
-    };
-
-    const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    for (const memo of memos) {
-      for (const tag of memo.tags) {
-        tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
-      }
-      if (memo.mood) {
-        moodDistribution[memo.mood] = (moodDistribution[memo.mood] ?? 0) + 1;
-      }
-      const dayName = weekdays[new Date(memo.createdAt).getDay()];
-      dayScores[dayName] = dayScores[dayName] ?? { total: 0, count: 0 };
-      dayScores[dayName].total += memo.sentimentScore;
-      dayScores[dayName].count += 1;
-
-      const bucket = getTimeBucketForTimestamp(memo.createdAt);
-      bucketScores[bucket].total += memo.sentimentScore;
-      bucketScores[bucket].count += 1;
-    }
-
-    let lightestDayOfWeek: string | null = null;
-    let bestDayAvg = -Infinity;
-    for (const [day, stats] of Object.entries(dayScores)) {
-      const avg = stats.total / stats.count;
-      if (avg > bestDayAvg) {
-        bestDayAvg = avg;
-        lightestDayOfWeek = day;
-      }
-    }
-
-    let lightestTimeOfDay: TimeOfDayBucket | null = null;
-    let bestBucketAvg = -Infinity;
-    for (const [bucket, stats] of Object.entries(bucketScores) as [
-      TimeOfDayBucket,
-      { total: number; count: number },
-    ][]) {
-      if (stats.count === 0) continue;
-      const avg = stats.total / stats.count;
-      if (avg > bestBucketAvg) {
-        bestBucketAvg = avg;
-        lightestTimeOfDay = bucket;
-      }
-    }
-
-    const topTags = Object.entries(tagCounts)
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6);
-
-    return {
-      momentsThisMonth: memos.length,
-      lightestDayOfWeek,
-      lightestTimeOfDay,
-      topTags,
-      moodDistribution,
-    };
+    return computeMoodInsights(memos);
   }
 }
 
@@ -826,6 +900,7 @@ export class SQLiteYourDayStore implements YourDayStore {
 export class InMemoryYourDayStore implements YourDayStore {
   private memos = new Map<string, MemoRecord>();
   private bots = new Map<string, SquadBot>();
+  private botsSeeded = false;
   private reactions = new Map<string, BotReaction[]>();
   private history: { botId: string; templateId: string; usedAt: number }[] = [];
   private highlights = new Map<string, HighlightCollection>();
@@ -836,10 +911,11 @@ export class InMemoryYourDayStore implements YourDayStore {
   }
 
   init(): void {
-    if (this.bots.size === 0) {
+    if (!this.botsSeeded && this.bots.size === 0) {
       for (const bot of DEFAULT_SQUAD_BOTS) {
         this.bots.set(bot.id, { ...bot });
       }
+      this.botsSeeded = true;
     }
   }
 
@@ -870,13 +946,18 @@ export class InMemoryYourDayStore implements YourDayStore {
       .filter(
         (m) =>
           !m.burnedAt &&
+          !m.isBurnMode &&
           (!m.isTimeCapsule || (m.capsuleUnlockAt != null && m.capsuleUnlockAt <= nowMs)),
       )
       .sort((a, b) => b.createdAt - a.createdAt);
 
     if (options?.tag) {
       const normalized = options.tag.trim().toLowerCase().replace(/^#/, '');
-      list = list.filter((m) => m.tags.includes(normalized) || m.visionTags.includes(normalized));
+      list = list.filter(
+        (m) =>
+          m.tags.some((t) => t.toLowerCase() === normalized) ||
+          m.visionTags.some((t) => t.toLowerCase() === normalized),
+      );
     }
     if (options?.search && options.search.trim().length > 0) {
       const q = options.search.trim().toLowerCase();
@@ -952,6 +1033,19 @@ export class InMemoryYourDayStore implements YourDayStore {
   burnMemoPermanently(memoId: string): boolean {
     const existed = this.memos.delete(memoId);
     this.reactions.delete(memoId);
+    if (existed) {
+      for (const [hlId, hl] of this.highlights.entries()) {
+        const filtered = hl.memoIds.filter((id) => id !== memoId);
+        const coverChanged = hl.coverMemoId === memoId;
+        if (filtered.length !== hl.memoIds.length || coverChanged) {
+          this.highlights.set(hlId, {
+            ...hl,
+            memoIds: filtered,
+            coverMemoId: coverChanged ? (filtered[0] ?? null) : hl.coverMemoId,
+          });
+        }
+      }
+    }
     return existed;
   }
 
@@ -1032,7 +1126,13 @@ export class InMemoryYourDayStore implements YourDayStore {
 
   async getRecentNonBurnedMemos(limit: number, beforeMs: number): Promise<MemoRecord[]> {
     return Array.from(this.memos.values())
-      .filter((m) => !m.burnedAt && m.createdAt < beforeMs)
+      .filter(
+        (m) =>
+          !m.burnedAt &&
+          m.createdAt < beforeMs &&
+          (!m.isBurnMode || m.expiresAt > beforeMs) &&
+          (!m.isTimeCapsule || (m.capsuleUnlockAt != null && m.capsuleUnlockAt <= beforeMs)),
+      )
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit);
   }
@@ -1043,38 +1143,31 @@ export class InMemoryYourDayStore implements YourDayStore {
   }
 
   async countTopicsSince(sinceMs: number, beforeMs: number): Promise<Record<string, number>> {
-    const counts: Record<string, number> = {};
+    const counts = new Map<string, number>();
     for (const memo of this.memos.values()) {
-      if (memo.burnedAt || memo.createdAt < sinceMs || memo.createdAt >= beforeMs) continue;
+      if (
+        memo.burnedAt ||
+        memo.createdAt < sinceMs ||
+        memo.createdAt >= beforeMs ||
+        (memo.isBurnMode && memo.expiresAt <= beforeMs) ||
+        (memo.isTimeCapsule && (memo.capsuleUnlockAt == null || memo.capsuleUnlockAt > beforeMs))
+      ) {
+        continue;
+      }
       for (const topic of new Set([...memo.tags, ...memo.visionTags])) {
-        counts[topic] = (counts[topic] ?? 0) + 1;
+        counts.set(topic, (counts.get(topic) ?? 0) + 1);
       }
     }
-    return counts;
+    return Object.fromEntries(counts);
   }
 
-  async countMomentsInMonth(year: number, monthIndex0: number): Promise<number> {
-    return this.getMemosInMonth(year, monthIndex0).length;
+  async countMomentsInMonth(year: number, monthIndex0: number, nowMs?: number): Promise<number> {
+    return this.getMemosInMonth(year, monthIndex0, nowMs).length;
   }
 
   getMoodInsights(year: number, monthIndex0: number, nowMs = Date.now()): MoodInsightSummary {
     const memos = this.getMemosInMonth(year, monthIndex0, nowMs);
-    const tagCounts: Record<string, number> = {};
-    const moodDistribution: Record<string, number> = {};
-    for (const m of memos) {
-      for (const t of m.tags) tagCounts[t] = (tagCounts[t] ?? 0) + 1;
-      if (m.mood) moodDistribution[m.mood] = (moodDistribution[m.mood] ?? 0) + 1;
-    }
-    return {
-      momentsThisMonth: memos.length,
-      lightestDayOfWeek: null,
-      lightestTimeOfDay: null,
-      topTags: Object.entries(tagCounts)
-        .map(([tag, count]) => ({ tag, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 6),
-      moodDistribution,
-    };
+    return computeMoodInsights(memos);
   }
 }
 
@@ -1086,7 +1179,11 @@ export function getYourDayStore(): YourDayStore {
       const sqliteStore = new SQLiteYourDayStore();
       sqliteStore.init();
       singletonStore = sqliteStore;
-    } catch {
+    } catch (error) {
+      console.error(
+        '[YourDayStore] SQLite initialization failed; falling back to volatile in-memory store:',
+        error,
+      );
       singletonStore = new InMemoryYourDayStore();
     }
   }

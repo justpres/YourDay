@@ -55,6 +55,10 @@ jest.mock('expo-file-system', () => {
     }
     write() {
       this.exists = true;
+      return Promise.resolve();
+    }
+    writeSync() {
+      this.exists = true;
     }
     text() {
       return Promise.resolve('');
@@ -68,7 +72,10 @@ jest.mock('expo-file-system', () => {
     delete() {
       this.exists = false;
     }
-    copy() {}
+    copy() {
+      return Promise.resolve();
+    }
+    copySync() {}
   }
   class MockDirectory {
     uri: string;
@@ -146,4 +153,43 @@ jest.mock('expo-haptics', () => ({
 jest.mock('expo-sharing', () => ({
   isAvailableAsync: jest.fn(async () => true),
   shareAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock('expo-crypto', () => {
+  const cryptoMod = require('crypto') as { webcrypto: Crypto };
+  return {
+    getRandomBytes: jest.fn((byteCount: number) => {
+      const bytes = new Uint8Array(byteCount);
+      cryptoMod.webcrypto.getRandomValues(bytes);
+      return bytes;
+    }),
+    getRandomBytesAsync: jest.fn(async (byteCount: number) => {
+      const bytes = new Uint8Array(byteCount);
+      cryptoMod.webcrypto.getRandomValues(bytes);
+      return bytes;
+    }),
+    getRandomValues: jest.fn(<T extends ArrayBufferView<ArrayBuffer>>(typedArray: T) =>
+      cryptoMod.webcrypto.getRandomValues(typedArray),
+    ),
+    randomUUID: jest.fn(() => '00000000-0000-4000-8000-000000000000'),
+  };
+});
+
+jest.mock('expo-splash-screen', () => ({
+  preventAutoHideAsync: jest.fn(async () => true),
+  hideAsync: jest.fn(async () => true),
+  hide: jest.fn(),
+  setOptions: jest.fn(),
+}));
+
+jest.mock('expo-screen-capture', () => ({
+  preventScreenCaptureAsync: jest.fn(async () => undefined),
+  allowScreenCaptureAsync: jest.fn(async () => undefined),
+  isAvailableAsync: jest.fn(async () => true),
+  usePreventScreenCapture: jest.fn(),
+}));
+
+jest.mock('expo-system-ui', () => ({
+  setBackgroundColorAsync: jest.fn(async () => undefined),
+  getBackgroundColorAsync: jest.fn(async () => '#FDFBF7'),
 }));

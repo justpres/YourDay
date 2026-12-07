@@ -94,7 +94,7 @@ function scoreTemplate(
     if (template.emotion === memo.detectedEmotion) {
       score += 6;
     } else {
-      score -= 3;
+      return -1;
     }
   }
 
@@ -148,7 +148,7 @@ export function generateSquadReactions(
     memo.squadVibe === 'silent_presence'
       ? 'silent_presence'
       : pattern.triggeredInsights.includes('comfort_streak_support') &&
-          memo.squadVibe === 'playful_besties'
+          (memo.squadVibe === 'playful_besties' || memo.squadVibe === 'hype_squad')
         ? 'quiet_comfort'
         : memo.squadVibe;
 
@@ -161,7 +161,12 @@ export function generateSquadReactions(
       let s = 0;
       if (bot.vibeAffinity === effectiveVibe) s += 4;
       if (isBotInActiveWindow(bot, postHour)) s += 2;
-      const memoTopics = new Set([...memo.tags, ...memo.visionTags, memo.detectedEmotion]);
+      const memoTopics = new Set([
+        ...memo.tags,
+        ...memo.visionTags,
+        memo.detectedEmotion,
+        ...(memo.mood ? [memo.mood] : []),
+      ]);
       for (const fav of bot.favoriteTags) {
         if (memoTopics.has(fav)) s += 3;
       }
@@ -182,8 +187,8 @@ export function generateSquadReactions(
     const span = Math.max(1, maxSec - minSec);
     // Keep first viewer quick so checking right after posting feels alive
     const windowMultiplier = isBotInActiveWindow(bot, postHour) ? 1 : 1.35;
-    const rawDelaySec = Math.round((minSec + rand() * span) * windowMultiplier);
-    const delaySec = idx === 0 ? Math.min(rawDelaySec, 12) : rawDelaySec;
+    const rawDelaySec = Math.max(1, Math.round((minSec + rand() * span) * windowMultiplier));
+    const delaySec = idx === 0 ? Math.max(1, Math.min(rawDelaySec, 12)) : rawDelaySec;
     const viewedAt = memo.createdAt + delaySec * 1000;
 
     const emoji = pickWeightedEmoji(bot, effectiveVibe, pattern, rand);
@@ -215,8 +220,10 @@ export function generateSquadReactions(
     let pollVoteIndex: number | null = null;
     if (pollSticker && pollSticker.kind === 'poll') {
       const optionCount = pollSticker.options.length;
-      const seedBias = (bot.sortOrder + Math.floor(rand() * optionCount)) % optionCount;
-      pollVoteIndex = seedBias;
+      if (optionCount > 0) {
+        const rawBias = bot.sortOrder + Math.floor(rand() * optionCount);
+        pollVoteIndex = ((rawBias % optionCount) + optionCount) % optionCount;
+      }
     }
 
     let sliderValue: number | null = null;

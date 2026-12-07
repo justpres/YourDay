@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatDistanceToNow } from 'date-fns';
 import { Eye, X } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PaperBackground, StickyNote } from '@/components/paper';
 import { BotAvatar } from '@/squad/BotAvatar';
 import { PAPER_FONTS } from '@/theme/tokens';
@@ -24,7 +25,7 @@ interface MarginNotesSheetProps {
   paperStyle: PaperStyle;
 }
 
-export function MarginNotesSheet({
+export const MarginNotesSheet = React.memo(function MarginNotesSheet({
   visible,
   onClose,
   memo,
@@ -34,16 +35,28 @@ export function MarginNotesSheet({
   theme,
   paperStyle,
 }: MarginNotesSheetProps) {
-  const botById = new Map(bots.map((b) => [b.id, b]));
+  const insets = useSafeAreaInsets();
+  const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const pollSticker = memo.stickers.find((s) => s.kind === 'poll');
   const noteColors = [theme.washiYellow, theme.washiSage, theme.washiBlush, theme.washiSky];
+  const totalPollVotes = useMemo(
+    () => reactions.filter((r) => r.pollVoteIndex != null).length,
+    [reactions],
+  );
+  const remainingCount = allReactionsCount - reactions.length;
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
       <View style={styles.backdrop}>
         <Pressable style={styles.dismissArea} onPress={onClose} />
         <View style={[styles.sheet, { borderColor: theme.ruledLine }]}>
-          <PaperBackground theme={theme} paperStyle={paperStyle}>
+          <PaperBackground theme={theme} paperStyle={paperStyle} showMarginLine={false}>
             <View style={[styles.handle, { backgroundColor: theme.ruledLine }]} />
             <View style={[styles.header, { borderBottomColor: theme.ruledLine }]}>
               <View style={styles.headerLeft}>
@@ -72,7 +85,12 @@ export function MarginNotesSheet({
               </Pressable>
             </View>
 
-            <ScrollView contentContainerStyle={styles.scrollContent}>
+            <ScrollView
+              contentContainerStyle={[
+                styles.scrollContent,
+                { paddingBottom: Math.max(20, insets.bottom + 16) },
+              ]}
+            >
               {pollSticker && pollSticker.kind === 'poll' ? (
                 <View
                   style={[
@@ -91,9 +109,9 @@ export function MarginNotesSheet({
                   {pollSticker.options.map((opt, idx) => {
                     const votes = reactions.filter((r) => r.pollVoteIndex === idx).length;
                     const pct =
-                      reactions.length > 0 ? Math.round((votes / reactions.length) * 100) : 0;
+                      totalPollVotes > 0 ? Math.round((votes / totalPollVotes) * 100) : 0;
                     return (
-                      <View key={opt} style={styles.pollRow}>
+                      <View key={`${idx}-${opt}`} style={styles.pollRow}>
                         <View style={styles.pollLabelRow}>
                           <Text
                             style={[
@@ -142,8 +160,8 @@ export function MarginNotesSheet({
                       { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
                     ]}
                   >
-                    Views trickle in naturally over the next few moments ({allReactionsCount} buddies
-                    on their way).
+                    Views trickle in naturally over the next few moments ({allReactionsCount}{' '}
+                    {allReactionsCount === 1 ? 'buddy' : 'buddies'} on their way).
                   </Text>
                 </View>
               ) : (
@@ -157,6 +175,7 @@ export function MarginNotesSheet({
                         <BotAvatar
                           styleId={bot.avatarStyle}
                           seed={bot.avatarSeed}
+                          label={bot.name}
                           bgColor={bot.avatarBgColor}
                           size={42}
                           borderColor={theme.ruledLine}
@@ -214,14 +233,15 @@ export function MarginNotesSheet({
                 })
               )}
 
-              {allReactionsCount > reactions.length && reactions.length > 0 ? (
+              {remainingCount > 0 && reactions.length > 0 ? (
                 <Text
                   style={[
                     styles.moreHint,
                     { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
                   ]}
                 >
-                  {allReactionsCount - reactions.length} more squad buddy peeking soon...
+                  {remainingCount} more squad {remainingCount === 1 ? 'buddy' : 'buddies'} peeking
+                  soon...
                 </Text>
               ) : null}
             </ScrollView>
@@ -230,7 +250,7 @@ export function MarginNotesSheet({
       </View>
     </Modal>
   );
-}
+});
 
 const styles = StyleSheet.create({
   backdrop: {
@@ -280,9 +300,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   scrollContent: {
-    paddingLeft: 44,
-    paddingRight: 20,
-    paddingVertical: 16,
+    paddingHorizontal: 20,
+    paddingTop: 16,
     gap: 16,
   },
   pollCard: {

@@ -5,6 +5,7 @@ import * as openPeeps from '@dicebear/open-peeps';
 import * as thumbs from '@dicebear/thumbs';
 import type { DiceBearStyleId, IAvatarSvgProvider } from '@/types';
 
+const MAX_SVG_CACHE_SIZE = 64;
 const svgCache = new Map<string, string>();
 
 function stripHash(hex?: string): string[] | undefined {
@@ -16,6 +17,12 @@ function stripHash(hex?: string): string[] | undefined {
   return undefined;
 }
 
+function sanitizeDiceBearSvg(rawSvg: string): string {
+  return rawSvg
+    .replace(/<metadata[\s\S]*?<\/metadata>/gi, '')
+    .replace(/\sstyle="mix-blend-mode:[^"]*"/gi, '');
+}
+
 export function renderBotAvatarSvg(
   style: DiceBearStyleId,
   seed: string,
@@ -23,27 +30,46 @@ export function renderBotAvatarSvg(
 ): string {
   const key = `${style}::${seed}::${bgColor ?? ''}`;
   const cached = svgCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh recency for simple LRU eviction
+    svgCache.delete(key);
+    svgCache.set(key, cached);
+    return cached;
+  }
 
   const backgroundColor = stripHash(bgColor);
-  let svg: string;
+  let rawSvg: string;
 
   switch (style) {
     case 'open-peeps':
-      svg = createAvatar(openPeeps, { seed, backgroundColor }).toString();
+      rawSvg = createAvatar(openPeeps, { seed, backgroundColor, clip: false }).toString();
       break;
     case 'lorelei':
-      svg = createAvatar(lorelei, { seed, backgroundColor }).toString();
+      rawSvg = createAvatar(lorelei, { seed, backgroundColor, clip: false }).toString();
       break;
     case 'thumbs':
-      svg = createAvatar(thumbs, { seed, backgroundColor }).toString();
+      rawSvg = createAvatar(thumbs, { seed, backgroundColor, clip: false }).toString();
       break;
     case 'notionists':
     default:
-      svg = createAvatar(notionists, { seed, backgroundColor }).toString();
+      rawSvg = createAvatar(notionists, {
+        seed,
+        backgroundColor,
+        clip: false,
+        glassesProbability: 0,
+        bodyIconProbability: 0,
+      }).toString();
       break;
   }
 
+  const svg = sanitizeDiceBearSvg(rawSvg);
+
+  if (svgCache.size >= MAX_SVG_CACHE_SIZE) {
+    const oldestKey = svgCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      svgCache.delete(oldestKey);
+    }
+  }
   svgCache.set(key, svg);
   return svg;
 }

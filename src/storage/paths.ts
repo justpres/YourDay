@@ -47,26 +47,36 @@ export function ensureLocalSubdir(subdir: 'media' | 'thumbs' | 'audio' | 'export
   return dir;
 }
 
-export function persistMediaLocally(
+function sanitizeFilename(filename: string): string {
+  const cleaned = filename
+    .replace(/[\\/]+/g, '_')
+    .replace(/\.\.+/g, '.')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^\.+/, '');
+  return cleaned || `file_${Date.now()}`;
+}
+
+export async function persistMediaLocally(
   sourceUri: string,
   subdir: 'media' | 'thumbs' | 'audio',
   filename: string,
-): string {
+): Promise<string> {
   try {
+    const safeName = sanitizeFilename(filename);
     const targetDir = ensureLocalSubdir(subdir);
     const src = new File(sourceUri);
-    const dest = new File(targetDir, filename);
+    const dest = new File(targetDir, safeName);
     if (src.uri !== dest.uri) {
-      src.copy(dest);
+      await src.copy(dest, { overwrite: true });
     }
-    return `${subdir}/${filename}`;
+    return `${subdir}/${safeName}`;
   } catch {
     return sourceUri;
   }
 }
 
 export function deleteLocalMediaFile(relativeOrAbsolutePath: string | null | undefined): void {
-  if (!relativeOrAbsolutePath) return;
+  if (!relativeOrAbsolutePath || relativeOrAbsolutePath.startsWith('content://')) return;
   try {
     const resolved = storagePaths.resolveDocumentPath(relativeOrAbsolutePath);
     const file = new File(resolved);

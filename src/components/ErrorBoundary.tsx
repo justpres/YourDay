@@ -1,5 +1,6 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
 import { DAY_PAPER_THEME } from '@/theme/tokens';
 
 interface ErrorBoundaryState {
@@ -14,6 +15,11 @@ export class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('[YourDay ErrorBoundary]', error, info.componentStack);
+    SplashScreen.hideAsync().catch(() => undefined);
   }
 
   handleReset = () => {

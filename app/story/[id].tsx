@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
+  Easing,
   Image,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -22,6 +24,141 @@ import { storagePaths } from '@/storage/paths';
 import { getContrastInkForCard, PAPER_FONTS } from '@/theme/tokens';
 
 const STORY_DURATION_MS = 6500;
+const LONG_PRESS_PAUSE_MS = 180;
+
+interface StoryProgressBarProps {
+  ids: string[];
+  activeIndex: number;
+  resetNonce: number;
+  paused: boolean;
+  durationMs: number;
+  trackColor: string;
+  fillColor: string;
+  onComplete: () => void;
+}
+
+const StoryProgressBar = React.memo(function StoryProgressBar({
+  ids,
+  activeIndex,
+  resetNonce,
+  paused,
+  durationMs,
+  trackColor,
+  fillColor,
+  onComplete,
+}: StoryProgressBarProps) {
+  const [progressAnim] = useState(() => new Animated.Value(0));
+  const currentProgressRef = useRef(0);
+  const lastStoryKeyRef = useRef('');
+  const runningAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+  const onCompleteRef = useRef(onComplete);
+
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
+
+  const [trackWidth, setTrackWidth] = useState(0);
+  const activeId = ids[activeIndex] ?? '';
+  const storyKey = `${activeIndex}:${activeId}:${resetNonce}`;
+
+  useEffect(() => {
+    if (!activeId) return;
+
+    if (lastStoryKeyRef.current !== storyKey) {
+      runningAnimRef.current?.stop();
+      runningAnimRef.current = null;
+      lastStoryKeyRef.current = storyKey;
+      currentProgressRef.current = 0;
+      progressAnim.setValue(0);
+    }
+
+    if (paused) {
+      runningAnimRef.current?.stop();
+      runningAnimRef.current = null;
+      progressAnim.setValue(currentProgressRef.current);
+      return;
+    }
+
+    const startProgress = currentProgressRef.current;
+    const startedAt = Date.now();
+    const remainingMs = Math.max(40, Math.round((1 - startProgress) * durationMs));
+
+    const anim = Animated.timing(progressAnim, {
+      toValue: 1,
+      duration: remainingMs,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    });
+    runningAnimRef.current = anim;
+
+    anim.start(({ finished }) => {
+      if (finished && runningAnimRef.current === anim) {
+        currentProgressRef.current = 1;
+        runningAnimRef.current = null;
+        onCompleteRef.current();
+      }
+    });
+
+    return () => {
+      if (runningAnimRef.current === anim) {
+        anim.stop();
+        runningAnimRef.current = null;
+        const elapsedFraction = (Date.now() - startedAt) / durationMs;
+        const snapped = Math.min(1, Math.max(0, startProgress + elapsedFraction));
+        currentProgressRef.current = snapped;
+        progressAnim.setValue(snapped);
+      }
+    };
+  }, [storyKey, activeId, paused, durationMs, progressAnim]);
+
+  const activeFillTransform = useMemo(() => {
+    const half = trackWidth / 2;
+    return [
+      {
+        translateX: progressAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-half, 0],
+        }),
+      },
+      { scaleX: progressAnim },
+    ];
+  }, [progressAnim, trackWidth]);
+
+  return (
+    <View style={styles.progressRow}>
+      {ids.map((memoId, idx) => (
+        <View
+          key={memoId}
+          onLayout={
+            idx === 0
+              ? (e) => {
+                  const w = e.nativeEvent.layout.width;
+                  if (w > 0 && Math.abs(w - trackWidth) > 0.5) {
+                    setTrackWidth(w);
+                  }
+                }
+              : undefined
+          }
+          style={[styles.progressTrack, { backgroundColor: trackColor }]}
+        >
+          {idx < activeIndex ? (
+            <View style={[styles.progressFill, { backgroundColor: fillColor }]} />
+          ) : idx === activeIndex ? (
+            <Animated.View
+              style={[
+                styles.progressFill,
+                {
+                  backgroundColor: fillColor,
+                  transform: activeFillTransform,
+                },
+              ]}
+            />
+          ) : null}
+        </View>
+      ))}
+    </View>
+  );
+});
 
 export default function StoryViewerScreen() {
   const router = useRouter();
@@ -37,50 +174,64 @@ export default function StoryViewerScreen() {
   } = useApp();
 
   const sequence = useMemo(() => {
+    if (!id) return activeMemos;
     const inActive = activeMemos.findIndex((m) => m.id === id);
     if (inActive >= 0) return activeMemos;
-    const single = id ? store.getMemoById(id) : null;
-    return single ? [single] : activeMemos;
+    const single = store.getMemoById(id);
+    return single ? [single] : [];
   }, [activeMemos, id, store]);
 
-  const initialIdx = Math.max(
-    0,
-    sequence.findIndex((m) => m.id === id),
-  );
+  const sequenceIds = useMemo(() => sequence.map((m) => m.id), [sequence]);
 
-  const [currentIndex, setCurrentIndex] = useState(initialIdx);
+  const initialIdx = useMemo(() => {
+    const idx = sequence.findIndex((m) => m.id === id);
+    return idx >= 0 ? idx : 0;
+  }, [sequence, id]);
+
+  const [cursor, setCursor] = useState(() => ({
+    routeId: id,
+    index: initialIdx,
+    resetNonce: 0,
+  }));
   const [paused, setPaused] = useState(false);
+  const [burnPending, setBurnPending] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [tick, setTick] = useState(0);
   const [tearAnim] = useState(() => new Animated.Value(0));
+
+  const isMountedRef = useRef(true);
+  const isBurningRef = useRef(false);
+  const hasNavigatedBackRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    hasNavigatedBackRef.current = false;
+  }, [id]);
+
+  // Derive resynced & clamped index directly during render (avoids cascading setState in effects)
+  const rawIndex = cursor.routeId === id ? cursor.index : initialIdx;
+  const currentIndex =
+    sequence.length > 0 ? Math.min(Math.max(0, rawIndex), sequence.length - 1) : 0;
+  const resetNonce = cursor.routeId === id ? cursor.resetNonce : 0;
+
+  const safeGoBack = useCallback(() => {
+    if (hasNavigatedBackRef.current) return;
+    hasNavigatedBackRef.current = true;
+    router.back();
+  }, [router]);
 
   const currentMemo = sequence[currentIndex] ?? null;
   const currentMemoId = currentMemo?.id ?? null;
 
   useEffect(() => {
-    const interval = setInterval(() => setTick((t) => t + 1), 3000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    if (!currentMemo || paused || drawerOpen) return;
-    const stepMs = 80;
-    const timer = setInterval(() => {
-      setProgress((prev) => {
-        const next = prev + stepMs / STORY_DURATION_MS;
-        if (next >= 1) {
-          if (currentIndex + 1 < sequence.length) {
-            setCurrentIndex((i) => i + 1);
-            return 0;
-          }
-          return 1;
-        }
-        return next;
-      });
-    }, stepMs);
-    return () => clearInterval(timer);
-  }, [currentMemo, paused, drawerOpen, currentIndex, sequence.length]);
+    tearAnim.setValue(0);
+  }, [currentMemoId, tearAnim]);
 
   const visibleReactions = useMemo(
     () => (currentMemoId ? getVisibleReactions(currentMemoId, false) : []),
@@ -92,7 +243,45 @@ export default function StoryViewerScreen() {
     [currentMemoId, getVisibleReactions],
   );
 
+  // Only poll every 3s while staggered bot views are still trickling in
+  useEffect(() => {
+    if (!currentMemoId || visibleReactions.length >= allReactionsCount) return;
+    const interval = setInterval(() => setTick((t) => t + 1), 3000);
+    return () => clearInterval(interval);
+  }, [currentMemoId, visibleReactions.length, allReactionsCount]);
+
   const botById = useMemo(() => new Map(squadBots.map((b) => [b.id, b])), [squadBots]);
+
+  const goPrev = useCallback(() => {
+    if (burnPending) return;
+    setCursor((prev) => {
+      const base =
+        prev.routeId === id
+          ? Math.min(Math.max(0, prev.index), Math.max(0, sequence.length - 1))
+          : initialIdx;
+      const nextNonce = (prev.routeId === id ? prev.resetNonce : 0) + 1;
+      return {
+        routeId: id,
+        index: base > 0 ? base - 1 : 0,
+        resetNonce: nextNonce,
+      };
+    });
+  }, [burnPending, id, initialIdx, sequence.length]);
+
+  const goNext = useCallback(() => {
+    if (burnPending) return;
+    if (currentIndex + 1 < sequence.length) {
+      setCursor({
+        routeId: id,
+        index: currentIndex + 1,
+        resetNonce: resetNonce + 1,
+      });
+    } else {
+      safeGoBack();
+    }
+  }, [burnPending, currentIndex, id, resetNonce, sequence.length, safeGoBack]);
+
+  const isTimerPaused = paused || drawerOpen || burnPending;
 
   if (!currentMemo) {
     return (
@@ -102,7 +291,7 @@ export default function StoryViewerScreen() {
             This page has faded away.
           </Text>
           <Pressable
-            onPress={() => router.back()}
+            onPress={safeGoBack}
             style={[styles.backBtn, { backgroundColor: theme.inkAccent }]}
           >
             <Text style={[styles.backBtnText, { fontFamily: PAPER_FONTS.uiBold }]}>
@@ -118,45 +307,52 @@ export default function StoryViewerScreen() {
   const vibeMeta = SQUAD_VIBES.find((v) => v.id === currentMemo.squadVibe);
   const weatherMeta = WEATHER_CHIPS.find((w) => w.id === currentMemo.weatherLabel);
   const pollSticker = currentMemo.stickers.find((s) => s.kind === 'poll');
-
-  const goPrev = () => {
-    setProgress(0);
-    if (currentIndex > 0) {
-      setCurrentIndex((i) => i - 1);
-    }
-  };
-
-  const goNext = () => {
-    setProgress(0);
-    if (currentIndex + 1 < sequence.length) {
-      setCurrentIndex((i) => i + 1);
-    } else {
-      router.back();
-    }
-  };
+  const stageLeftPad = settings.paperStyle === 'classic_ruled' ? 16 : 0;
 
   const handleReleaseBurn = () => {
+    if (burnPending || isBurningRef.current) return;
+    const targetMemoId = currentMemo.id;
+    setBurnPending(true);
+
     Alert.alert(
       'Tear out & release page?',
       'This will permanently shred this page and its reactions from your notebook.',
       [
-        { text: 'Keep it', style: 'cancel' },
+        {
+          text: 'Keep it',
+          style: 'cancel',
+          onPress: () => {
+            if (isMountedRef.current) setBurnPending(false);
+          },
+        },
         {
           text: 'Release page',
           style: 'destructive',
           onPress: () => {
+            if (isBurningRef.current) return;
+            isBurningRef.current = true;
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
             Animated.timing(tearAnim, {
               toValue: 1,
               duration: 420,
               useNativeDriver: true,
             }).start(() => {
-              burnMemo(currentMemo.id);
-              router.back();
+              isBurningRef.current = false;
+              if (!isMountedRef.current) return;
+              burnMemo(targetMemoId);
+              safeGoBack();
             });
           },
         },
       ],
+      {
+        cancelable: true,
+        onDismiss: () => {
+          if (isMountedRef.current && !isBurningRef.current) {
+            setBurnPending(false);
+          }
+        },
+      },
     );
   };
 
@@ -171,25 +367,20 @@ export default function StoryViewerScreen() {
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
       <SafeAreaView style={styles.safe}>
-        {/* Progress Bars */}
-        <View style={styles.progressRow}>
-          {sequence.map((m, idx) => {
-            const fill = idx < currentIndex ? 1 : idx === currentIndex ? progress : 0;
-            return (
-              <View key={m.id} style={[styles.progressTrack, { backgroundColor: theme.ruledLine }]}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    { backgroundColor: theme.inkAccent, width: `${Math.round(fill * 100)}%` },
-                  ]}
-                />
-              </View>
-            );
-          })}
-        </View>
+        {/* Progress Bars (native-driven, zero 80ms React re-renders) */}
+        <StoryProgressBar
+          ids={sequenceIds}
+          activeIndex={currentIndex}
+          resetNonce={resetNonce}
+          paused={isTimerPaused}
+          durationMs={STORY_DURATION_MS}
+          trackColor={theme.ruledLine}
+          fillColor={theme.inkAccent}
+          onComplete={goNext}
+        />
 
         {/* Top Meta Bar */}
-        <View style={styles.topMeta}>
+        <View style={[styles.topMeta, { paddingLeft: settings.paperStyle === 'classic_ruled' ? 24 : 4 }]}>
           <View>
             <Text
               style={[
@@ -207,51 +398,61 @@ export default function StoryViewerScreen() {
             >
               {vibeMeta ? `${vibeMeta.emoji} ${vibeMeta.label}` : 'YourDay'}
               {weatherMeta ? ` · ${weatherMeta.emoji} ${weatherMeta.label}` : ''}
-              {paused ? ' · Paused' : ''}
+              {isTimerPaused ? ' · Paused' : ''}
             </Text>
           </View>
 
           <View style={styles.topActions}>
-            {paused ? <Pause size={16} color={theme.inkAccent} /> : null}
-            <Pressable onPress={handleReleaseBurn} hitSlop={10} style={styles.iconAction}>
+            {isTimerPaused ? <Pause size={16} color={theme.inkAccent} /> : null}
+            <Pressable
+              disabled={burnPending}
+              onPress={handleReleaseBurn}
+              hitSlop={10}
+              style={styles.iconAction}
+            >
               <Flame size={19} color={theme.burnEmber} />
             </Pressable>
-            <Pressable onPress={() => router.back()} hitSlop={10} style={styles.iconAction}>
+            <Pressable onPress={safeGoBack} hitSlop={10} style={styles.iconAction}>
               <X size={22} color={theme.primaryInk} />
             </Pressable>
           </View>
         </View>
 
         {/* Interactive Tap Canvas */}
-        <View style={styles.stage}>
+        <View style={[styles.stage, { paddingLeft: stageLeftPad }]}>
           <Pressable
             style={styles.leftZone}
+            delayLongPress={LONG_PRESS_PAUSE_MS}
             onPress={goPrev}
             onLongPress={() => setPaused(true)}
             onPressOut={() => setPaused(false)}
           />
           <Pressable
             style={styles.rightZone}
+            delayLongPress={LONG_PRESS_PAUSE_MS}
             onPress={goNext}
             onLongPress={() => setPaused(true)}
             onPressOut={() => setPaused(false)}
           />
 
-          <Animated.View pointerEvents="none" style={[styles.cardContainer, tearStyle]}>
+          <Animated.View pointerEvents="box-none" style={[styles.cardContainer, tearStyle]}>
             {currentMemo.mediaUri ? (
-              <PolaroidCard
-                theme={theme}
-                tapeColor={theme.washiYellow}
-                caption={currentMemo.caption}
-                timestampLabel={format(currentMemo.createdAt, 'h:mm a')}
-                moodEmoji={moodMeta?.emoji}
-                rotateDeg={-0.6}
-              >
-                <Image
-                  source={{ uri: storagePaths.resolveDocumentPath(currentMemo.mediaUri) }}
-                  style={styles.storyPhoto}
-                />
-              </PolaroidCard>
+              <View pointerEvents="none">
+                <PolaroidCard
+                  theme={theme}
+                  tapeColor={theme.washiYellow}
+                  caption={currentMemo.caption}
+                  maxCaptionLines={undefined}
+                  timestampLabel={format(currentMemo.createdAt, 'h:mm a')}
+                  moodEmoji={moodMeta?.emoji}
+                  rotateDeg={-0.6}
+                >
+                  <Image
+                    source={{ uri: storagePaths.resolveDocumentPath(currentMemo.mediaUri) }}
+                    style={styles.storyPhoto}
+                  />
+                </PolaroidCard>
+              </View>
             ) : (
               <StickyNote
                 backgroundColor={currentMemo.cardBackground ?? theme.washiYellow}
@@ -260,40 +461,60 @@ export default function StoryViewerScreen() {
                 rotateDeg={-0.6}
                 style={styles.storySticky}
               >
-                {moodMeta ? (
-                  <Text style={styles.bigMood}>{moodMeta.emoji}</Text>
-                ) : null}
-                <Text
-                  style={[
-                    styles.storyTextBody,
-                    {
-                      color: getContrastInkForCard(currentMemo.cardBackground ?? theme.washiYellow),
-                      fontFamily: PAPER_FONTS.bodyHand,
-                    },
-                  ]}
+                <ScrollView
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator={false}
+                  style={styles.storyStickyScroll}
+                  contentContainerStyle={styles.storyStickyScrollContent}
                 >
-                  {currentMemo.caption || 'Quiet check-in'}
-                </Text>
-                {currentMemo.tags.length > 0 ? (
-                  <Text
-                    style={[
-                      styles.storyTags,
-                      {
-                        color: `${getContrastInkForCard(
-                          currentMemo.cardBackground ?? theme.washiYellow,
-                        )}BB`,
-                        fontFamily: PAPER_FONTS.uiSemiBold,
-                      },
-                    ]}
+                  <Pressable
+                    delayLongPress={LONG_PRESS_PAUSE_MS}
+                    onPress={goNext}
+                    onLongPress={() => setPaused(true)}
+                    onPressOut={() => setPaused(false)}
+                    style={styles.storyStickyTapArea}
                   >
-                    {currentMemo.tags.map((t) => `#${t}`).join('  ')}
-                  </Text>
-                ) : null}
+                    {moodMeta ? (
+                      <Text style={styles.bigMood}>{moodMeta.emoji}</Text>
+                    ) : null}
+                    <Text
+                      style={[
+                        styles.storyTextBody,
+                        {
+                          color: getContrastInkForCard(
+                            currentMemo.cardBackground ?? theme.washiYellow,
+                          ),
+                          fontFamily: PAPER_FONTS.bodyHand,
+                        },
+                      ]}
+                    >
+                      {currentMemo.caption || 'Quiet check-in'}
+                    </Text>
+                    {currentMemo.tags.length > 0 ? (
+                      <Text
+                        style={[
+                          styles.storyTags,
+                          {
+                            color: `${getContrastInkForCard(
+                              currentMemo.cardBackground ?? theme.washiYellow,
+                            )}BB`,
+                            fontFamily: PAPER_FONTS.uiSemiBold,
+                          },
+                        ]}
+                      >
+                        {currentMemo.tags.map((t) => `#${t}`).join('  ')}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                </ScrollView>
               </StickyNote>
             )}
 
             {pollSticker && pollSticker.kind === 'poll' ? (
-              <View
+              <Pressable
+                onPress={() => setDrawerOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`Open poll results for ${pollSticker.question}`}
                 style={[
                   styles.pollBadge,
                   { backgroundColor: theme.polaroidFrame, borderColor: theme.ruledLine },
@@ -313,9 +534,9 @@ export default function StoryViewerScreen() {
                     { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
                   ]}
                 >
-                  Open Margin Notes below to see how your squad voted
+                  Tap to open Margin Notes &amp; see how your squad voted
                 </Text>
-              </View>
+              </Pressable>
             ) : null}
           </Animated.View>
         </View>
@@ -338,6 +559,7 @@ export default function StoryViewerScreen() {
                     key={rx.id}
                     styleId={bot.avatarStyle}
                     seed={bot.avatarSeed}
+                    label={bot.name}
                     bgColor={bot.avatarBgColor}
                     size={28}
                     borderColor={theme.paperElevated}
@@ -363,7 +585,7 @@ export default function StoryViewerScreen() {
                   { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
                 ]}
               >
-                Tap to read notes & reactions
+                Tap to read notes &amp; reactions
               </Text>
             </View>
           </View>
@@ -403,6 +625,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   progressFill: {
+    width: '100%',
     height: '100%',
   },
   topMeta: {
@@ -413,7 +636,7 @@ const styles = StyleSheet.create({
   },
   topDate: {
     fontSize: 25,
-    lineHeight: 28,
+    lineHeight: 32,
   },
   topSub: {
     fontSize: 12,
@@ -437,7 +660,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: '35%',
-    zIndex: 5,
+    zIndex: 1,
   },
   rightZone: {
     position: 'absolute',
@@ -445,10 +668,12 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: '65%',
-    zIndex: 5,
+    zIndex: 1,
   },
   cardContainer: {
     gap: 14,
+    zIndex: 2,
+    maxHeight: '88%',
   },
   storyPhoto: {
     width: '100%',
@@ -457,11 +682,23 @@ const styles = StyleSheet.create({
     resizeMode: 'cover',
   },
   storySticky: {
-    minHeight: 260,
-    padding: 24,
+    minHeight: 240,
+    maxHeight: 420,
+    padding: 20,
     justifyContent: 'center',
+  },
+  storyStickyScroll: {
+    width: '100%',
+  },
+  storyStickyScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  storyStickyTapArea: {
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 12,
+    paddingVertical: 6,
   },
   bigMood: {
     fontSize: 38,
@@ -481,6 +718,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     gap: 2,
+    zIndex: 6,
   },
   pollTitle: {
     fontSize: 18,

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,6 +20,7 @@ import {
   Plus,
   ShieldCheck,
   Sparkles,
+  X,
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PaperBackground, StickyNote } from '@/components/paper';
@@ -51,44 +53,115 @@ export default function VaultScreen() {
     disablePin,
     lockSession,
     createHighlight,
+    deleteHighlight,
     openCapsule,
+    suppressAutoLock,
   } = useApp();
 
   const [pinDraft, setPinDraft] = useState('');
   const [highlightTitle, setHighlightTitle] = useState('');
   const [exportStatus, setExportStatus] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
 
   const handleSavePin = async () => {
     if (!/^\d{4,6}$/.test(pinDraft)) {
       Alert.alert('PIN format', 'Enter a 4 to 6 digit numeric PIN.');
       return;
     }
-    await setPinAndEnable(pinDraft);
-    setPinDraft('');
-    Alert.alert('Notebook Locked', 'Your private PIN lock is now active.');
+    try {
+      await setPinAndEnable(pinDraft);
+      setPinDraft('');
+      Alert.alert('Notebook Locked', 'Your private PIN lock is now active.');
+    } catch {
+      Alert.alert(
+        'Could not save PIN',
+        'Unable to store your PIN securely on this device. Please try again.',
+      );
+    }
+  };
+
+  const handleToggleBiometric = (enabled: boolean) => {
+    if (enabled && !pinConfigured) {
+      Alert.alert(
+        'Set a backup PIN first',
+        'Save a 4 to 6 digit PIN below before enabling biometric lock so you can never be locked out.',
+      );
+      return;
+    }
+    updateSettings({ biometricEnabled: enabled });
+  };
+
+  const handleDisablePin = async () => {
+    try {
+      await disablePin();
+      if (settings.biometricEnabled) {
+        updateSettings({ biometricEnabled: false });
+      }
+    } catch {
+      Alert.alert('Could not disable PIN', 'Please try again.');
+    }
   };
 
   const handleCreateHighlight = () => {
-    if (!highlightTitle.trim()) return;
+    const trimmed = highlightTitle.trim();
+    if (!trimmed) {
+      Alert.alert('Chapter title needed', 'Enter a short title for your private chapter.');
+      return;
+    }
+    if (archivedMemos.length === 0) {
+      Alert.alert(
+        'No saved pages yet',
+        'Post at least one MyDay page before creating a private chapter.',
+      );
+      return;
+    }
     const recentIds = archivedMemos.slice(0, 5).map((m) => m.id);
-    createHighlight(highlightTitle.trim(), '📖', recentIds);
+    createHighlight(trimmed, '📖', recentIds);
     setHighlightTitle('');
   };
 
+  const handleConfirmDeleteHighlight = (id: string, title: string) => {
+    Alert.alert(
+      `Delete "${title}"?`,
+      'Your saved pages will remain in the Calendar archive.',
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => deleteHighlight(id),
+        },
+      ],
+    );
+  };
+
   const handleExportZip = async () => {
+    if (exporting) return;
+    setExporting(true);
+    suppressAutoLock(true);
     try {
       setExportStatus('Bundling your private notebook...');
       const result = await exportLocalBackupZip(store, { share: true });
       setExportStatus(`Exported ${result.memoCount} moments cleanly to local ZIP.`);
     } catch {
       setExportStatus('Could not create export bundle on this device.');
+    } finally {
+      suppressAutoLock(false);
+      setExporting(false);
     }
   };
 
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
+          <ScrollView
+            contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
           <Text
             style={[
               styles.heading,
@@ -281,27 +354,44 @@ export default function VaultScreen() {
             {highlights.length > 0 ? (
               <View style={styles.pillRow}>
                 {highlights.map((hl) => (
-                  <Pressable
+                  <View
                     key={hl.id}
-                    onPress={() => {
-                      if (hl.memoIds[0]) {
-                        router.push(`/story/${hl.memoIds[0]}`);
-                      }
-                    }}
                     style={[
-                      styles.pill,
+                      styles.highlightChip,
                       { backgroundColor: theme.washiSage, borderColor: theme.ruledLine },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.pillText,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                      ]}
+                    <Pressable
+                      onPress={() => {
+                        if (hl.memoIds[0]) {
+                          router.push(`/story/${hl.memoIds[0]}`);
+                        } else {
+                          Alert.alert(
+                            'Empty chapter',
+                            'This chapter has no saved pages left in it.',
+                          );
+                        }
+                      }}
+                      style={styles.highlightChipBody}
                     >
-                      {hl.coverEmoji} {hl.title} ({hl.memoIds.length})
-                    </Text>
-                  </Pressable>
+                      <Text
+                        style={[
+                          styles.pillText,
+                          { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
+                        ]}
+                      >
+                        {hl.coverEmoji} {hl.title} ({hl.memoIds.length})
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleConfirmDeleteHighlight(hl.id, hl.title)}
+                      hitSlop={8}
+                      accessibilityLabel={`Delete ${hl.title}`}
+                      style={styles.highlightDeleteBtn}
+                    >
+                      <X size={13} color={theme.pencilSecondary} />
+                    </Pressable>
+                  </View>
                 ))}
               </View>
             ) : null}
@@ -350,7 +440,7 @@ export default function VaultScreen() {
               <Switch
                 disabled={!biometricAvailable}
                 value={settings.biometricEnabled}
-                onValueChange={(v) => updateSettings({ biometricEnabled: v })}
+                onValueChange={handleToggleBiometric}
                 trackColor={{ false: theme.ruledLine, true: theme.inkAccent }}
                 thumbColor="#FDFBF7"
               />
@@ -406,7 +496,7 @@ export default function VaultScreen() {
                 {settings.pinEnabled ? (
                   <Pressable
                     onPress={() => {
-                      disablePin().catch(() => undefined);
+                      handleDisablePin().catch(() => undefined);
                     }}
                     style={[
                       styles.pill,
@@ -450,12 +540,17 @@ export default function VaultScreen() {
               bundle anytime.
             </Text>
             <Pressable
+              disabled={exporting}
               onPress={handleExportZip}
-              style={[styles.exportBtn, { backgroundColor: theme.inkAccent }]}
+              style={[
+                styles.exportBtn,
+                { backgroundColor: theme.inkAccent },
+                exporting && styles.exportBtnDisabled,
+              ]}
             >
               <Download size={16} color="#FDFBF7" />
               <Text style={[styles.exportBtnText, { fontFamily: PAPER_FONTS.uiBold }]}>
-                Export Local ZIP Backup
+                {exporting ? 'Exporting Backup...' : 'Export Local ZIP Backup'}
               </Text>
             </Pressable>
             {exportStatus ? (
@@ -469,13 +564,17 @@ export default function VaultScreen() {
               </Text>
             ) : null}
           </StickyNote>
-        </ScrollView>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </SafeAreaView>
     </PaperBackground>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
   safe: {
     flex: 1,
   },
@@ -515,6 +614,22 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 14,
     borderWidth: 1,
+  },
+  highlightChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 7,
+    gap: 6,
+  },
+  highlightChipBody: {
+    flexShrink: 1,
+  },
+  highlightDeleteBtn: {
+    padding: 2,
   },
   pillText: {
     fontSize: 12,
@@ -581,6 +696,9 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 12,
     borderRadius: 12,
+  },
+  exportBtnDisabled: {
+    opacity: 0.6,
   },
   exportBtnText: {
     color: '#FDFBF7',

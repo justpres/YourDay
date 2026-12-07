@@ -16,6 +16,17 @@ const SCENE_KEYWORDS: Record<CanonicalVisionTag, string[]> = {
   night: ['night', 'midnight', '2am', '3am', 'late', 'dark', 'lamp', 'bed', 'moonlight'],
 };
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const SCENE_KEYWORD_PATTERNS: Record<CanonicalVisionTag, RegExp[]> = Object.fromEntries(
+  CANONICAL_VISION_TAGS.map((tag) => [
+    tag,
+    SCENE_KEYWORDS[tag].map((kw) => new RegExp(`\\b${escapeRegExp(kw)}\\b`, 'i')),
+  ]),
+) as Record<CanonicalVisionTag, RegExp[]>;
+
 function getColorInfo(
   tags: CanonicalVisionTag[],
   cardBackground: string | null | undefined,
@@ -69,7 +80,6 @@ export function analyzeLocalScene(input: {
     input.caption ?? '',
     ...(input.tags ?? []),
     input.weatherLabel ?? '',
-    input.mediaUri ?? '',
   ]
     .join(' ')
     .toLowerCase();
@@ -77,8 +87,8 @@ export function analyzeLocalScene(input: {
   const detected = new Set<CanonicalVisionTag>();
 
   for (const tag of CANONICAL_VISION_TAGS) {
-    const keywords = SCENE_KEYWORDS[tag];
-    if (keywords.some((kw) => haystack.includes(kw))) {
+    const patterns = SCENE_KEYWORD_PATTERNS[tag];
+    if (patterns.some((re) => re.test(haystack))) {
       detected.add(tag);
     }
   }

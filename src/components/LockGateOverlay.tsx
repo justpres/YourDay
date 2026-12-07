@@ -1,88 +1,139 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { BackHandler, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { Fingerprint, Lock } from 'lucide-react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { PaperBackground } from '@/components/paper';
 import { useApp } from '@/context/AppContext';
+import { getStoredPinLength } from '@/security/lockService';
 import { PAPER_FONTS } from '@/theme/tokens';
 
 const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'];
 
-export function LockGateOverlay() {
+function LockScreenContent() {
   const {
     theme,
     settings,
-    isLocked,
-    isBackgroundBlurred,
     biometricAvailable,
     unlockWithPin,
     unlockWithBiometric,
   } = useApp();
   const [entered, setEntered] = useState('');
   const [errorText, setErrorText] = useState('');
+  const [expectedPinLength, setExpectedPinLength] = useState<number | null>(null);
+  const [isVerifying, setIsVerifying] = useState(false);
 
-  if (isBackgroundBlurred && !isLocked) {
-    return (
-      <View style={StyleSheet.absoluteFill} pointerEvents="auto">
-        <BlurView intensity={65} tint={theme.mode === 'midnight_sketchpad' ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
-      </View>
-    );
-  }
+  const enteredRef = useRef('');
+  const verifyingRef = useRef(false);
 
-  if (!isLocked) return null;
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => sub.remove();
+  }, []);
 
-  const handleDigit = async (digit: string) => {
+  useEffect(() => {
+    if (!settings.pinEnabled) return;
+    let cancelled = false;
+    getStoredPinLength()
+      .then((len) => {
+        if (!cancelled) {
+          setExpectedPinLength(len);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setExpectedPinLength(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.pinEnabled]);
+
+  const verifyCandidate = async (candidate: string) => {
+    if (verifyingRef.current || candidate.length < 4) return;
+    verifyingRef.current = true;
+    setIsVerifying(true);
+    setErrorText('');
+    try {
+      const ok = await unlockWithPin(candidate);
+      if (ok) {
+        enteredRef.current = '';
+        setEntered('');
+      } else {
+        setErrorText('Wrong PIN — try again');
+        enteredRef.current = '';
+        setEntered('');
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(
+          () => undefined,
+        );
+      }
+    } finally {
+      verifyingRef.current = false;
+      setIsVerifying(false);
+    }
+  };
+
+  const handleDigit = (digit: string) => {
+    if (verifyingRef.current) return;
     setErrorText('');
     if (digit === '⌫') {
-      setEntered((prev) => prev.slice(0, -1));
+      const next = enteredRef.current.slice(0, -1);
+      enteredRef.current = next;
+      setEntered(next);
       return;
     }
     if (!digit) return;
 
-    await Haptics.selectionAsync().catch(() => undefined);
-    const next = (entered + digit).slice(0, 6);
+    void Haptics.selectionAsync().catch(() => undefined);
+    const maxLen = expectedPinLength ?? 6;
+    const next = (enteredRef.current + digit).slice(0, maxLen);
+    enteredRef.current = next;
     setEntered(next);
 
-    if (next.length >= 4) {
-      const ok = await unlockWithPin(next);
-      if (ok) {
-        setEntered('');
-      } else if (next.length === 6) {
-        setErrorText('Wrong PIN — try again');
-        setEntered('');
-        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
-      }
+    if (expectedPinLength !== null && next.length === expectedPinLength) {
+      void verifyCandidate(next);
+    } else if (expectedPinLength === null && next.length === 6) {
+      void verifyCandidate(next);
     }
   };
 
-  const handleSubmitPin = async () => {
-    if (entered.length < 4) return;
-    const ok = await unlockWithPin(entered);
-    if (!ok) {
-      setErrorText('Wrong PIN — try again');
-      setEntered('');
-    }
+  const handleSubmitPin = () => {
+    if (enteredRef.current.length < 4 || verifyingRef.current) return;
+    void verifyCandidate(enteredRef.current);
   };
+
+  const dotCount = expectedPinLength ?? 6;
 
   return (
     <View style={[StyleSheet.absoluteFill, styles.overlay]}>
       <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
-        <View style={styles.content}>
+        <SafeAreaView style={styles.content}>
           <View style={[styles.badge, { backgroundColor: theme.washiYellow }]}>
             <Lock size={28} color={theme.primaryInk} />
           </View>
-          <Text style={[styles.title, { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand }]}>
+          <Text
+            style={[
+              styles.title,
+              { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
+            ]}
+          >
             YourDay is locked
           </Text>
-          <Text style={[styles.subtitle, { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular }]}>
+          <Text
+            style={[
+              styles.subtitle,
+              { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
+            ]}
+          >
             This notebook belongs to you, and for you only.
           </Text>
 
           {settings.pinEnabled ? (
             <>
               <View style={styles.dotsRow}>
-                {[0, 1, 2, 3, 4, 5].map((idx) => (
+                {Array.from({ length: dotCount }, (_, idx) => (
                   <View
                     key={idx}
                     style={[
@@ -95,8 +146,22 @@ export function LockGateOverlay() {
                   />
                 ))}
               </View>
-              {errorText ? (
-                <Text style={[styles.error, { color: theme.burnEmber, fontFamily: PAPER_FONTS.uiSemiBold }]}>
+              {isVerifying ? (
+                <Text
+                  style={[
+                    styles.error,
+                    { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiSemiBold },
+                  ]}
+                >
+                  Checking PIN...
+                </Text>
+              ) : errorText ? (
+                <Text
+                  style={[
+                    styles.error,
+                    { color: theme.burnEmber, fontFamily: PAPER_FONTS.uiSemiBold },
+                  ]}
+                >
                   {errorText}
                 </Text>
               ) : (
@@ -107,24 +172,30 @@ export function LockGateOverlay() {
                 {DIGITS.map((d, idx) => (
                   <Pressable
                     key={`${d}-${idx}`}
-                    disabled={!d}
+                    disabled={!d || isVerifying}
                     onPress={() => handleDigit(d)}
                     style={[
                       styles.keyBtn,
                       {
                         backgroundColor: d ? theme.paperElevated : 'transparent',
                         borderColor: d ? theme.ruledLine : 'transparent',
+                        opacity: isVerifying && d ? 0.6 : 1,
                       },
                     ]}
                   >
-                    <Text style={[styles.keyText, { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold }]}>
+                    <Text
+                      style={[
+                        styles.keyText,
+                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
+                      ]}
+                    >
                       {d}
                     </Text>
                   </Pressable>
                 ))}
               </View>
 
-              {entered.length >= 4 ? (
+              {expectedPinLength === null && entered.length >= 4 && !isVerifying ? (
                 <Pressable
                   onPress={handleSubmitPin}
                   style={[styles.unlockBtn, { backgroundColor: theme.inkAccent }]}
@@ -139,6 +210,7 @@ export function LockGateOverlay() {
 
           {settings.biometricEnabled && biometricAvailable ? (
             <Pressable
+              disabled={isVerifying}
               onPress={() => {
                 unlockWithBiometric().catch(() => undefined);
               }}
@@ -148,14 +220,68 @@ export function LockGateOverlay() {
               ]}
             >
               <Fingerprint size={20} color={theme.inkAccent} />
-              <Text style={[styles.bioText, { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold }]}>
+              <Text
+                style={[
+                  styles.bioText,
+                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
+                ]}
+              >
                 Unlock with Biometrics
               </Text>
             </Pressable>
           ) : null}
-        </View>
+        </SafeAreaView>
       </PaperBackground>
     </View>
+  );
+}
+
+export function LockGateOverlay() {
+  const { theme, settings, isLocked, isBackgroundBlurred } = useApp();
+
+  const visible = isLocked || isBackgroundBlurred;
+  if (!visible) return null;
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={() => {
+        // Block Android hardware back dismissal while privacy/lock gate is active
+      }}
+    >
+      {isLocked ? (
+        <LockScreenContent />
+      ) : Platform.OS === 'android' ? (
+        <View style={[StyleSheet.absoluteFill, styles.overlay]} pointerEvents="auto">
+          <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
+            <SafeAreaView style={styles.content}>
+              <View style={[styles.badge, { backgroundColor: theme.washiYellow }]}>
+                <Lock size={28} color={theme.primaryInk} />
+              </View>
+              <Text
+                style={[
+                  styles.title,
+                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
+                ]}
+              >
+                YourDay
+              </Text>
+            </SafeAreaView>
+          </PaperBackground>
+        </View>
+      ) : (
+        <View style={[StyleSheet.absoluteFill, styles.overlay]} pointerEvents="auto">
+          <BlurView
+            intensity={65}
+            tint={theme.mode === 'midnight_sketchpad' ? 'dark' : 'light'}
+            style={StyleSheet.absoluteFill}
+          />
+        </View>
+      )}
+    </Modal>
   );
 }
 

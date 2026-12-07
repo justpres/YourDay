@@ -1,11 +1,14 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
 import { Archive, BookOpen, CalendarDays, Users } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '@/context/AppContext';
 import { PAPER_FONTS } from '@/theme/tokens';
 
 export default function TabLayout() {
   const { theme } = useApp();
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, 8);
 
   return (
     <Tabs
@@ -17,8 +20,8 @@ export default function TabLayout() {
           backgroundColor: theme.paperElevated,
           borderTopColor: theme.ruledLine,
           borderTopWidth: 1,
-          height: 64,
-          paddingBottom: 8,
+          height: 58 + bottomInset,
+          paddingBottom: bottomInset,
           paddingTop: 6,
         },
         tabBarLabelStyle: {

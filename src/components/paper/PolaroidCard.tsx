@@ -8,6 +8,7 @@ interface PolaroidCardProps {
   theme: PaperThemeTokens;
   tapeColor?: string;
   caption?: string;
+  maxCaptionLines?: number;
   timestampLabel?: string;
   moodEmoji?: string | null;
   rotateDeg?: number;
@@ -15,16 +16,19 @@ interface PolaroidCardProps {
   children: React.ReactNode;
 }
 
-export function PolaroidCard({
-  theme,
-  tapeColor,
-  caption,
-  timestampLabel,
-  moodEmoji,
-  rotateDeg = -0.8,
-  style,
-  children,
-}: PolaroidCardProps) {
+export function PolaroidCard(props: PolaroidCardProps) {
+  const {
+    theme,
+    tapeColor,
+    caption,
+    timestampLabel,
+    moodEmoji,
+    rotateDeg = -0.8,
+    style,
+    children,
+  } = props;
+  const resolvedMaxCaptionLines = 'maxCaptionLines' in props ? props.maxCaptionLines : 3;
+
   return (
     <View
       style={[
@@ -48,7 +52,7 @@ export function PolaroidCard({
               styles.caption,
               { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
             ]}
-            numberOfLines={3}
+            numberOfLines={resolvedMaxCaptionLines}
           >
             {caption}
           </Text>

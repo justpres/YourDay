@@ -1,15 +1,27 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
+import * as SystemUI from 'expo-system-ui';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { LockGateOverlay } from '@/components/LockGateOverlay';
 import { AppProvider, useApp } from '@/context/AppContext';
 
+SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
 function RootNavigator() {
   const { theme } = useApp();
+
+  useEffect(() => {
+    SystemUI.setBackgroundColorAsync(theme.paperCanvas).catch(() => undefined);
+  }, [theme.paperCanvas]);
+
+  useEffect(() => {
+    SplashScreen.hideAsync().catch(() => undefined);
+  }, []);
+
   return (
     <View style={[styles.flex, { backgroundColor: theme.paperCanvas }]}>
       <StatusBar style={theme.mode === 'midnight_sketchpad' ? 'light' : 'dark'} />
@@ -33,11 +45,9 @@ export default function RootLayout() {
   return (
     <ErrorBoundary>
       <GestureHandlerRootView style={styles.flex}>
-        <SafeAreaProvider>
-          <AppProvider>
-            <RootNavigator />
-          </AppProvider>
-        </SafeAreaProvider>
+        <AppProvider>
+          <RootNavigator />
+        </AppProvider>
       </GestureHandlerRootView>
     </ErrorBoundary>
   );

@@ -30,12 +30,12 @@ export function StickyNote({
         style,
       ]}
     >
+      {children}
       {showTape && tapeColor ? (
-        <View style={styles.tapeAnchor}>
+        <View pointerEvents="none" style={styles.tapeAnchor}>
           <WashiTape color={tapeColor} width={64} height={18} rotateDeg={-3} />
         </View>
       ) : null}
-      {children}
     </View>
   );
 }
@@ -56,5 +56,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: -9,
     alignSelf: 'center',
+    zIndex: 4,
   },
 });

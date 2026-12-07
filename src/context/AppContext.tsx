@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, useColorScheme } from 'react-native';
+import * as ScreenCapture from 'expo-screen-capture';
 import { EXPIRY_DURATIONS_MS } from '@/constants';
 import {
   clearUserPin,
@@ -82,7 +83,12 @@ interface AppContextValue {
   unlockWithPin: (pin: string) => Promise<boolean>;
   unlockWithBiometric: () => Promise<boolean>;
   lockSession: () => void;
+  suppressAutoLock: (suppressed: boolean) => void;
 }
+
+const SCREEN_CAPTURE_KEY = 'yourday-privacy';
+const AUTO_LOCK_GRACE_MS = 2000;
+const SUPPRESS_COOLDOWN_MS = 1500;
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -90,74 +96,168 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function extractSafeMediaExtension(uri: string): string {
+  const withoutQuery = uri.split('?')[0]?.split('#')[0] ?? '';
+  const basename = withoutQuery.split('/').pop() ?? '';
+  const dotIdx = basename.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < basename.length - 1) {
+    const candidate = basename.slice(dotIdx + 1).toLowerCase();
+    if (/^[a-z0-9]{1,5}$/.test(candidate)) {
+      return candidate;
+    }
+  }
+  return 'jpg';
+}
+
+function readStoreSnapshot(store: YourDayStore, nowMs = Date.now()) {
+  store.init();
+  store.purgeExpiredBurnMemos(nowMs);
+  return {
+    settings: store.getSettings(),
+    activeMemos: store.getActiveRingMemos(nowMs),
+    archivedMemos: store.getAllArchivedMemos({ nowMs }),
+    onThisDayMemos: store.getOnThisDayMemos(nowMs),
+    sealedCapsules: store.getSealedTimeCapsules(nowMs),
+    readyCapsules: store.getReadyTimeCapsules(nowMs),
+    squadBots: store.getSquadBots(),
+    highlights: store.getHighlights(),
+  };
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
   const store = useMemo(() => getYourDayStore(), []);
 
   const [ready, setReady] = useState(false);
-  const [settings, setSettings] = useState<AppSettings>(() => store.getSettings());
-  const [activeMemos, setActiveMemos] = useState<MemoRecord[]>(() => store.getActiveRingMemos());
-  const [archivedMemos, setArchivedMemos] = useState<MemoRecord[]>(() =>
-    store.getAllArchivedMemos(),
+  const [snapshot, setSnapshot] = useState(() => readStoreSnapshot(store));
+  const {
+    settings,
+    activeMemos,
+    archivedMemos,
+    onThisDayMemos,
+    sealedCapsules,
+    readyCapsules,
+    squadBots,
+    highlights,
+  } = snapshot;
+  const [isSessionUnlocked, setIsSessionUnlocked] = useState(
+    () => !isLockEnabled(snapshot.settings),
   );
-  const [onThisDayMemos, setOnThisDayMemos] = useState<MemoRecord[]>(() =>
-    store.getOnThisDayMemos(),
-  );
-  const [sealedCapsules, setSealedCapsules] = useState<SealedTimeCapsuleSummary[]>(() =>
-    store.getSealedTimeCapsules(),
-  );
-  const [readyCapsules, setReadyCapsules] = useState<MemoRecord[]>(() =>
-    store.getReadyTimeCapsules(),
-  );
-  const [squadBots, setSquadBots] = useState<SquadBot[]>(() => store.getSquadBots());
-  const [highlights, setHighlights] = useState<HighlightCollection[]>(() => store.getHighlights());
-  const [isSessionUnlocked, setIsSessionUnlocked] = useState(() => !isLockEnabled(store.getSettings()));
   const [isBackgroundBlurred, setIsBackgroundBlurred] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [pinConfigured, setPinConfigured] = useState(false);
 
+  const autoLockSuppressedCountRef = useRef(0);
+  const autoLockSuppressUntilRef = useRef(0);
+  const backgroundedAtRef = useRef<number | null>(null);
+
+  const suppressAutoLock = useCallback((suppressed: boolean) => {
+    if (suppressed) {
+      autoLockSuppressedCountRef.current += 1;
+    } else {
+      autoLockSuppressedCountRef.current = Math.max(0, autoLockSuppressedCountRef.current - 1);
+      if (autoLockSuppressedCountRef.current === 0) {
+        autoLockSuppressUntilRef.current = Date.now() + SUPPRESS_COOLDOWN_MS;
+      }
+    }
+  }, []);
+
+  const isAutoLockSuppressed = useCallback(
+    () => autoLockSuppressedCountRef.current > 0 || Date.now() < autoLockSuppressUntilRef.current,
+    [],
+  );
+
+  const setSettings = useCallback((next: AppSettings) => {
+    setSnapshot((prev) => ({ ...prev, settings: next }));
+  }, []);
+
   const refreshAll = useCallback(() => {
-    const nowMs = Date.now();
-    store.init();
-    setSettings(store.getSettings());
-    setActiveMemos(store.getActiveRingMemos(nowMs));
-    setArchivedMemos(store.getAllArchivedMemos({ nowMs }));
-    setOnThisDayMemos(store.getOnThisDayMemos(nowMs));
-    setSealedCapsules(store.getSealedTimeCapsules(nowMs));
-    setReadyCapsules(store.getReadyTimeCapsules(nowMs));
-    setSquadBots(store.getSquadBots());
-    setHighlights(store.getHighlights());
+    setSnapshot(readStoreSnapshot(store));
   }, [store]);
 
   useEffect(() => {
-    Promise.all([isBiometricSupported(), hasStoredPin()])
-      .then(([bio, hasPin]) => {
-        setBiometricAvailable(bio);
+    let mounted = true;
+    Promise.all([
+      isBiometricSupported().catch(() => false),
+      hasStoredPin().catch(() => null),
+    ]).then(([bio, hasPin]) => {
+      if (!mounted) return;
+      setBiometricAvailable(bio);
+      if (hasPin !== null) {
         setPinConfigured(hasPin);
-        setReady(true);
-      })
-      .catch(() => {
-        setIsSessionUnlocked(true);
-        setReady(true);
-      });
-  }, []);
+      }
+
+      const current = store.getSettings();
+      const pinBroken = current.pinEnabled && hasPin === false;
+      const effectivePinEnabled = current.pinEnabled && !pinBroken;
+      const bioBroken = current.biometricEnabled && !effectivePinEnabled && !bio;
+
+      if (pinBroken || bioBroken) {
+        const patch: Partial<AppSettings> = {};
+        if (pinBroken) patch.pinEnabled = false;
+        if (bioBroken) patch.biometricEnabled = false;
+        const next = store.saveSettings(patch);
+        setSettings(next);
+        if (!isLockEnabled(next)) {
+          setIsSessionUnlocked(true);
+        }
+      }
+      setReady(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [store, setSettings]);
+
+  useEffect(() => {
+    if (settings.blurOnBackground) {
+      ScreenCapture.preventScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => undefined);
+    } else {
+      ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => undefined);
+    }
+    return () => {
+      ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => undefined);
+    };
+  }, [settings.blurOnBackground]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background' || nextState === 'inactive') {
+      if (nextState === 'inactive') {
+        if (settings.blurOnBackground && !isAutoLockSuppressed()) {
+          setIsBackgroundBlurred(true);
+        }
+        return;
+      }
+
+      if (nextState === 'background') {
+        if (isAutoLockSuppressed()) {
+          return;
+        }
         if (settings.blurOnBackground) {
           setIsBackgroundBlurred(true);
         }
-        if (isLockEnabled(settings)) {
-          setIsSessionUnlocked(false);
+        if (backgroundedAtRef.current === null) {
+          backgroundedAtRef.current = Date.now();
         }
-      } else if (nextState === 'active') {
+        return;
+      }
+
+      if (nextState === 'active') {
+        const bgAt = backgroundedAtRef.current;
+        backgroundedAtRef.current = null;
+
+        if (bgAt !== null && !isAutoLockSuppressed()) {
+          const elapsedMs = Date.now() - bgAt;
+          if (isLockEnabled(settings) && elapsedMs >= AUTO_LOCK_GRACE_MS) {
+            setIsSessionUnlocked(false);
+          }
+          refreshAll();
+        }
         setIsBackgroundBlurred(false);
-        refreshAll();
       }
     });
     return () => sub.remove();
-  }, [settings, refreshAll]);
+  }, [settings, refreshAll, isAutoLockSuppressed]);
 
   const theme = useMemo(
     () => resolvePaperTheme(settings.themeMode, systemScheme),
@@ -180,8 +280,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       let storedMediaPath: string | null = null;
       if (input.mediaUri) {
-        const ext = input.mediaUri.split('.').pop()?.split('?')[0] || 'jpg';
-        storedMediaPath = persistMediaLocally(input.mediaUri, 'media', `${id}.${ext}`);
+        const ext = extractSafeMediaExtension(input.mediaUri);
+        storedMediaPath = await persistMediaLocally(input.mediaUri, 'media', `${id}.${ext}`);
       }
 
       const sentiment = analyzeSentimentAndMood({
@@ -329,7 +429,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setIsSessionUnlocked(true);
       }
     },
-    [store],
+    [store, setSettings],
   );
 
   const setPinAndEnable = useCallback(
@@ -340,7 +440,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSettings(next);
       setIsSessionUnlocked(true);
     },
-    [store],
+    [store, setSettings],
   );
 
   const disablePin = useCallback(async () => {
@@ -351,7 +451,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!isLockEnabled(next)) {
       setIsSessionUnlocked(true);
     }
-  }, [store]);
+  }, [store, setSettings]);
 
   const unlockWithPin = useCallback(async (pin: string) => {
     const valid = await verifyUserPin(pin);
@@ -362,12 +462,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const unlockWithBiometric = useCallback(async () => {
-    const ok = await promptBiometricUnlock();
-    if (ok) {
-      setIsSessionUnlocked(true);
+    suppressAutoLock(true);
+    try {
+      const ok = await promptBiometricUnlock({ hasAppPinFallback: settings.pinEnabled });
+      if (ok) {
+        setIsSessionUnlocked(true);
+      }
+      return ok;
+    } finally {
+      suppressAutoLock(false);
     }
-    return ok;
-  }, []);
+  }, [settings.pinEnabled, suppressAutoLock]);
 
   const lockSession = useCallback(() => {
     if (isLockEnabled(settings)) {
@@ -407,6 +512,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unlockWithPin,
       unlockWithBiometric,
       lockSession,
+      suppressAutoLock,
     }),
     [
       store,
@@ -439,6 +545,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unlockWithPin,
       unlockWithBiometric,
       lockSession,
+      suppressAutoLock,
     ],
   );
 

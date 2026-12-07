@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import type { PaperThemeMode, PaperThemeTokens } from '@/types';
 
 export const DAY_PAPER_THEME: PaperThemeTokens = {
@@ -29,17 +30,17 @@ export const MIDNIGHT_SKETCHPAD_THEME: PaperThemeTokens = {
   washiSage: '#2B3D2F',
   washiBlush: '#472E33',
   washiSky: '#273A4A',
-  inkAccent: '#E39D6B',
+  inkAccent: '#B85838',
   burnEmber: '#E0725E',
   polaroidFrame: '#2A2825',
 };
 
 export const PAPER_FONTS = {
-  displayHand: 'Caveat_600SemiBold',
-  bodyHand: 'PatrickHand_400Regular',
-  uiRegular: 'Nunito_400Regular',
-  uiSemiBold: 'Nunito_600SemiBold',
-  uiBold: 'Nunito_700Bold',
+  displayHand: Platform.select({ ios: 'Caveat-SemiBold', default: 'Caveat_600SemiBold' }),
+  bodyHand: Platform.select({ ios: 'PatrickHand-Regular', default: 'PatrickHand_400Regular' }),
+  uiRegular: Platform.select({ ios: 'Nunito-Regular', default: 'Nunito_400Regular' }),
+  uiSemiBold: Platform.select({ ios: 'Nunito-SemiBold', default: 'Nunito_600SemiBold' }),
+  uiBold: Platform.select({ ios: 'Nunito-Bold', default: 'Nunito_700Bold' }),
 } as const;
 
 export function resolvePaperTheme(

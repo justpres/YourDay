@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AppState,
   Image,
   Pressable,
   ScrollView,
@@ -8,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { format } from 'date-fns';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import {
   Camera,
   Clock,
@@ -49,19 +50,43 @@ export default function TodayScreen() {
     openCapsule,
   } = useApp();
 
-  // Softly tick every 5s so staggered bot views appear live on the home screen
-  const [, setTick] = useState(0);
+  const isFocused = useIsFocused();
+
+  // Softly tick every 5s while focused and while upcoming bot views are still pending
+  const [tick, setTick] = useState(0);
+  const hasUpcomingReactions = useMemo(
+    () =>
+      activeMemos.some(
+        (m) => getVisibleReactions(m.id, false).length < getVisibleReactions(m.id, true).length,
+      ),
+    // tick forces periodic re-evaluation until every upcoming reaction becomes visible
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeMemos, getVisibleReactions, tick],
+  );
+
   useEffect(() => {
-    if (activeMemos.length === 0) return;
+    if (!isFocused || activeMemos.length === 0 || !hasUpcomingReactions) return;
     const id = setInterval(() => setTick((t) => t + 1), 5000);
     return () => clearInterval(id);
-  }, [activeMemos.length]);
+  }, [isFocused, activeMemos.length, hasUpcomingReactions]);
 
-  const [todayKey] = useState(() => formatLocalDateKey(Date.now()));
-  const promptOfDay = useMemo(() => {
-    const dayNum = new Date().getDate();
-    return DAILY_PROMPTS[dayNum % DAILY_PROMPTS.length];
+  const [todayKey, setTodayKey] = useState(() => formatLocalDateKey(Date.now()));
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const nextKey = formatLocalDateKey(Date.now());
+        setTodayKey((prev) => (prev === nextKey ? prev : nextKey));
+      }
+    });
+    return () => sub.remove();
   }, []);
+
+  const promptOfDay = useMemo(() => {
+    const dayNum = Number(todayKey.slice(-2)) || new Date().getDate();
+    return DAILY_PROMPTS[dayNum % DAILY_PROMPTS.length];
+  }, [todayKey]);
+
+  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
 
   const showPrompt =
     settings.dailyPromptEnabled && settings.lastDismissedPromptDate !== todayKey;
@@ -78,7 +103,10 @@ export default function TodayScreen() {
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
+          showsVerticalScrollIndicator={false}
+        >
           {/* Header */}
           <View style={styles.headerRow}>
             <View>
@@ -126,7 +154,12 @@ export default function TodayScreen() {
           </Text>
 
           {/* Your Ring Only + Optional Past-You Rings */}
-          <View style={styles.ringsRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.ringsScroll}
+            contentContainerStyle={styles.ringsRow}
+          >
             <Pressable
               onPress={() => {
                 if (latestActive) {
@@ -252,7 +285,7 @@ export default function TodayScreen() {
                 </Text>
               </Pressable>
             ) : null}
-          </View>
+          </ScrollView>
 
           {/* Quick-Capture Strip */}
           <View style={styles.quickRow}>
@@ -437,7 +470,13 @@ export default function TodayScreen() {
                     <PolaroidCard
                       theme={theme}
                       tapeColor={tapePalette[index % tapePalette.length]}
-                      caption={memo.caption || (memo.isBurnMode ? 'Quiet vent page 🔥' : undefined)}
+                      caption={
+                        memo.mediaUri
+                          ? memo.caption || (memo.isBurnMode ? 'Quiet vent page 🔥' : undefined)
+                          : memo.isBurnMode
+                            ? 'Quiet vent page 🔥'
+                            : undefined
+                      }
                       timestampLabel={`${format(memo.createdAt, 'h:mm a')}${
                         memo.isBurnMode ? ' · Release Mode' : ''
                       }`}
@@ -483,6 +522,7 @@ export default function TodayScreen() {
                                 key={rx.id}
                                 styleId={bot.avatarStyle}
                                 seed={bot.avatarSeed}
+                                label={bot.name}
                                 bgColor={bot.avatarBgColor}
                                 size={24}
                                 borderColor={theme.polaroidFrame}
@@ -531,7 +571,7 @@ const styles = StyleSheet.create({
   },
   brandTitle: {
     fontSize: 38,
-    lineHeight: 42,
+    lineHeight: 46,
   },
   dateSub: {
     fontSize: 13,
@@ -550,12 +590,16 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 20,
   },
+  ringsScroll: {
+    marginBottom: 22,
+  },
   ringsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 22,
-    marginBottom: 22,
+    flexGrow: 1,
+    gap: 20,
+    paddingHorizontal: 4,
   },
   ringColumn: {
     alignItems: 'center',
@@ -639,6 +683,7 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 28,
+    lineHeight: 36,
   },
   addMiniBtn: {
     flexDirection: 'row',

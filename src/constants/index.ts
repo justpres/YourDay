@@ -90,7 +90,7 @@ export const DEFAULT_SQUAD_BOTS: SquadBot[] = [
     languageVibe: 'soft_english',
     delayRangeSec: [8, 22],
     activeWindowHours: null,
-    favoriteTags: ['coffee', 'food', 'desk', 'proud'],
+    favoriteTags: ['coffee', 'food', 'desk', 'proud', 'excited_proud'],
     emojiWeights: {
       '☕': 4,
       '✨': 4,

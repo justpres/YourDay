@@ -1,5 +1,12 @@
 import React, { useMemo } from 'react';
-import { StyleSheet, useWindowDimensions, View, type ViewProps } from 'react-native';
+import {
+  Dimensions,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+  type ViewProps,
+} from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import type { PaperStyle, PaperThemeTokens } from '@/types';
 
 interface PaperBackgroundProps extends ViewProps {
@@ -11,6 +18,86 @@ interface PaperBackgroundProps extends ViewProps {
 
 const RULED_SPACING = 32;
 const DOT_SPACING = 24;
+const DOT_INSET = 12;
+
+interface PaperPatternProps {
+  width: number;
+  height: number;
+  paperStyle: PaperStyle;
+  ruledLineColor: string;
+  marginLineColor: string;
+  showMarginLine: boolean;
+}
+
+const PaperPatternLayer = React.memo(function PaperPatternLayer({
+  width,
+  height,
+  paperStyle,
+  ruledLineColor,
+  marginLineColor,
+  showMarginLine,
+}: PaperPatternProps) {
+  const ruledPath = useMemo(() => {
+    if (paperStyle !== 'classic_ruled') return '';
+    const count = Math.max(12, Math.ceil(height / RULED_SPACING) + 2);
+    const segments: string[] = [];
+    for (let idx = 1; idx <= count; idx++) {
+      const y = idx * RULED_SPACING;
+      segments.push(`M 0 ${y} H ${width}`);
+    }
+    return segments.join(' ');
+  }, [height, width, paperStyle]);
+
+  const dotPath = useMemo(() => {
+    if (paperStyle !== 'dot_grid') return '';
+    const rows = Math.max(16, Math.ceil((height - DOT_INSET) / DOT_SPACING) + 1);
+    const cols = Math.max(10, Math.floor((width - DOT_INSET * 2) / DOT_SPACING) + 1);
+    const stepX = cols > 1 ? (width - DOT_INSET * 2) / (cols - 1) : DOT_SPACING;
+    const segments: string[] = [];
+    for (let r = 0; r < rows; r++) {
+      const y = DOT_INSET + r * DOT_SPACING;
+      for (let c = 0; c < cols; c++) {
+        const x = Math.round((DOT_INSET + c * stepX) * 10) / 10;
+        segments.push(`M ${x} ${y} h 0.2`);
+      }
+    }
+    return segments.join(' ');
+  }, [height, width, paperStyle]);
+
+  if (paperStyle === 'blank_sketchbook') {
+    return null;
+  }
+
+  return (
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.clip]}>
+      <Svg width={width} height={height} style={StyleSheet.absoluteFill}>
+        {paperStyle === 'classic_ruled' ? (
+          <>
+            <Path d={ruledPath} stroke={ruledLineColor} strokeWidth={1} fill="none" />
+            {showMarginLine ? (
+              <Path
+                d={`M 34 0 V ${height}`}
+                stroke={marginLineColor}
+                strokeWidth={1.25}
+                strokeOpacity={0.75}
+                fill="none"
+              />
+            ) : null}
+          </>
+        ) : null}
+        {paperStyle === 'dot_grid' ? (
+          <Path
+            d={dotPath}
+            stroke={ruledLineColor}
+            strokeWidth={2.5}
+            strokeLinecap="round"
+            fill="none"
+          />
+        ) : null}
+      </Svg>
+    </View>
+  );
+});
 
 export function PaperBackground({
   theme,
@@ -21,68 +108,21 @@ export function PaperBackground({
   ...rest
 }: PaperBackgroundProps) {
   const { width, height } = useWindowDimensions();
-
-  const ruledLineOffsets = useMemo(() => {
-    const count = Math.max(12, Math.ceil(Math.max(height, 800) / RULED_SPACING) + 2);
-    return Array.from({ length: count }, (_, idx) => (idx + 1) * RULED_SPACING);
-  }, [height]);
-
-  const dotRows = useMemo(() => {
-    if (paperStyle !== 'dot_grid') return [];
-    const rows = Math.max(16, Math.ceil(Math.max(height, 800) / DOT_SPACING) + 1);
-    return Array.from({ length: rows }, (_, idx) => idx);
-  }, [height, paperStyle]);
-
-  const dotCols = useMemo(() => {
-    if (paperStyle !== 'dot_grid') return [];
-    const cols = Math.max(10, Math.floor(Math.max(width, 360) / DOT_SPACING));
-    return Array.from({ length: cols }, (_, idx) => idx);
-  }, [width, paperStyle]);
+  const screenHeight = Dimensions.get('screen').height;
+  const svgWidth = Math.max(360, Math.ceil(width));
+  // Anchor minimum height to full screen so Android keyboard resize does not recompute the SVG path
+  const svgHeight = Math.max(800, Math.ceil(Math.max(height, screenHeight)));
 
   return (
     <View style={[styles.container, { backgroundColor: theme.paperCanvas }, style]} {...rest}>
-      {paperStyle === 'classic_ruled' ? (
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.clip]}>
-          {ruledLineOffsets.map((top) => (
-            <View
-              key={top}
-              style={[
-                styles.ruledLine,
-                {
-                  top,
-                  backgroundColor: theme.ruledLine,
-                },
-              ]}
-            />
-          ))}
-          {showMarginLine ? (
-            <View
-              style={[
-                styles.marginLine,
-                {
-                  backgroundColor: theme.marginLine,
-                },
-              ]}
-            />
-          ) : null}
-        </View>
-      ) : null}
-
-      {paperStyle === 'dot_grid' ? (
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.clip, styles.dotGrid]}>
-          {dotRows.map((rowIdx) => (
-            <View key={rowIdx} style={styles.dotRow}>
-              {dotCols.map((colIdx) => (
-                <View
-                  key={colIdx}
-                  style={[styles.dot, { backgroundColor: theme.ruledLine }]}
-                />
-              ))}
-            </View>
-          ))}
-        </View>
-      ) : null}
-
+      <PaperPatternLayer
+        width={svgWidth}
+        height={svgHeight}
+        paperStyle={paperStyle}
+        ruledLineColor={theme.ruledLine}
+        marginLineColor={theme.marginLine}
+        showMarginLine={showMarginLine}
+      />
       {children}
     </View>
   );
@@ -94,33 +134,5 @@ const styles = StyleSheet.create({
   },
   clip: {
     overflow: 'hidden',
-  },
-  ruledLine: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    height: 1,
-  },
-  marginLine: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 34,
-    width: 1.25,
-    opacity: 0.75,
-  },
-  dotGrid: {
-    paddingTop: 12,
-    paddingHorizontal: 12,
-    gap: DOT_SPACING - 3,
-  },
-  dotRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  dot: {
-    width: 2.5,
-    height: 2.5,
-    borderRadius: 1.25,
   },
 });

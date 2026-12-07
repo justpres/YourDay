@@ -1,5 +1,6 @@
-import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
+import { pbkdf2, pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import * as Crypto from 'expo-crypto';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import { SECURE_STORE_KEYS } from '@/constants';
@@ -9,26 +10,32 @@ import { base64ToBytes, bytesToBase64, constantTimeEqual, utf8ToBytes } from '@/
 interface StoredPinCredential {
   version: 1;
   iterations: number;
+  pinLength?: number;
   saltB64: string;
   hashB64: string;
 }
 
-const PIN_ITERATIONS = 60_000;
+const PIN_ITERATIONS = 10_000;
+const PBKDF2_ASYNC_TICK_MS = 10;
 
 function generateRandomBytes(length: number): Uint8Array {
-  const bytes = new Uint8Array(length);
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-    return bytes;
-  }
-  for (let i = 0; i < length; i += 1) {
-    bytes[i] = Math.floor(Math.random() * 256);
-  }
-  return bytes;
+  return Crypto.getRandomBytes(length);
 }
 
 export function derivePinHash(pin: string, salt: Uint8Array, iterations = PIN_ITERATIONS): Uint8Array {
   return pbkdf2(sha256, utf8ToBytes(pin), salt, { c: iterations, dkLen: 32 });
+}
+
+export async function derivePinHashAsync(
+  pin: string,
+  salt: Uint8Array,
+  iterations = PIN_ITERATIONS,
+): Promise<Uint8Array> {
+  return pbkdf2Async(sha256, utf8ToBytes(pin), salt, {
+    c: iterations,
+    dkLen: 32,
+    asyncTick: PBKDF2_ASYNC_TICK_MS,
+  });
 }
 
 export async function saveUserPin(pin: string): Promise<void> {
@@ -36,10 +43,11 @@ export async function saveUserPin(pin: string): Promise<void> {
     throw new Error('PIN must be 4 to 6 digits.');
   }
   const salt = generateRandomBytes(16);
-  const derived = derivePinHash(pin, salt);
+  const derived = await derivePinHashAsync(pin, salt);
   const payload: StoredPinCredential = {
     version: 1,
     iterations: PIN_ITERATIONS,
+    pinLength: pin.length,
     saltB64: bytesToBase64(salt),
     hashB64: bytesToBase64(derived),
   };
@@ -47,18 +55,42 @@ export async function saveUserPin(pin: string): Promise<void> {
 }
 
 export async function hasStoredPin(): Promise<boolean> {
-  const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
-  return Boolean(raw);
+  try {
+    const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
+    return Boolean(raw);
+  } catch {
+    return false;
+  }
+}
+
+export async function getStoredPinLength(): Promise<number | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredPinCredential;
+    if (
+      typeof parsed.pinLength === 'number' &&
+      Number.isInteger(parsed.pinLength) &&
+      parsed.pinLength >= 4 &&
+      parsed.pinLength <= 6
+    ) {
+      return parsed.pinLength;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function verifyUserPin(candidatePin: string): Promise<boolean> {
-  const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
-  if (!raw) return false;
   try {
+    const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
+    if (!raw) return false;
     const parsed = JSON.parse(raw) as StoredPinCredential;
+    if (!parsed.saltB64 || !parsed.hashB64) return false;
     const salt = base64ToBytes(parsed.saltB64);
     const expected = base64ToBytes(parsed.hashB64);
-    const actual = derivePinHash(candidatePin, salt, parsed.iterations || PIN_ITERATIONS);
+    const actual = await derivePinHashAsync(candidatePin, salt, parsed.iterations || PIN_ITERATIONS);
     return constantTimeEqual(actual, expected);
   } catch {
     return false;
@@ -66,7 +98,11 @@ export async function verifyUserPin(candidatePin: string): Promise<boolean> {
 }
 
 export async function clearUserPin(): Promise<void> {
-  await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
+  try {
+    await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
+  } catch {
+    // Best-effort cleanup when KeyStore/SecureStore entry is already missing or invalidated
+  }
 }
 
 export async function isBiometricSupported(): Promise<boolean> {
@@ -81,13 +117,16 @@ export async function isBiometricSupported(): Promise<boolean> {
   }
 }
 
-export async function promptBiometricUnlock(): Promise<boolean> {
+export async function promptBiometricUnlock(options?: {
+  hasAppPinFallback?: boolean;
+}): Promise<boolean> {
   try {
+    const hasAppPinFallback = Boolean(options?.hasAppPinFallback);
     const result = await LocalAuthentication.authenticateAsync({
       promptMessage: 'Unlock YourDay',
-      fallbackLabel: 'Use PIN',
-      cancelLabel: 'Cancel',
-      disableDeviceFallback: false,
+      fallbackLabel: hasAppPinFallback ? 'Use PIN' : 'Use Passcode',
+      cancelLabel: hasAppPinFallback ? 'Use PIN' : 'Cancel',
+      disableDeviceFallback: hasAppPinFallback,
     });
     return result.success;
   } catch {

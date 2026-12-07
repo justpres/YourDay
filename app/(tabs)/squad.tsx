@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import {
+  Alert,
+  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -10,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { Dices, Plus, Trash2, X } from 'lucide-react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PaperBackground, StickyNote } from '@/components/paper';
 import { LANGUAGE_VIBES, SQUAD_VIBES } from '@/constants';
 import { useApp } from '@/context/AppContext';
@@ -28,6 +30,7 @@ const AVATAR_STYLES: { id: DiceBearStyleId; label: string }[] = [
 const BG_SWATCHES = ['#FCE38A', '#D9F2D0', '#FADADD', '#D6ECFA', '#EDE4F3'];
 
 export default function SquadScreen() {
+  const insets = useSafeAreaInsets();
   const { theme, settings, squadBots, saveBot, removeBot } = useApp();
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -38,6 +41,24 @@ export default function SquadScreen() {
   const [newBg, setNewBg] = useState('#FCE38A');
   const [newLang, setNewLang] = useState<LanguageVibe>('soft_english');
   const [newVibe, setNewVibe] = useState<SquadVibe>('quiet_comfort');
+
+  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
+  const canCreate = newName.trim().length > 0;
+
+  const handleConfirmRemoveBot = (bot: SquadBot) => {
+    Alert.alert(
+      `Remove ${bot.name}?`,
+      'This custom squad buddy will be removed from your notebook.',
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => removeBot(bot.id),
+        },
+      ],
+    );
+  };
 
   const handleCycleLanguage = (bot: SquadBot) => {
     const order: LanguageVibe[] = ['soft_english', 'taglish', 'minimalist'];
@@ -53,7 +74,10 @@ export default function SquadScreen() {
 
   const handleCreateCompanion = () => {
     const trimmed = newName.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      Alert.alert('Buddy name needed', 'Give your sketched buddy a name first.');
+      return;
+    }
     const customBot: SquadBot = {
       id: `bot-custom-${Date.now()}`,
       name: trimmed,
@@ -81,9 +105,12 @@ export default function SquadScreen() {
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.headerRow}>
-            <View>
+            <View style={styles.headerTextCol}>
               <Text
                 style={[
                   styles.heading,
@@ -125,6 +152,7 @@ export default function SquadScreen() {
                     <BotAvatar
                       styleId={bot.avatarStyle}
                       seed={bot.avatarSeed}
+                      label={bot.name}
                       bgColor={bot.avatarBgColor}
                       size={54}
                       borderColor={theme.ruledLine}
@@ -141,7 +169,7 @@ export default function SquadScreen() {
                         </Text>
                         {bot.isCustom ? (
                           <Pressable
-                            onPress={() => removeBot(bot.id)}
+                            onPress={() => handleConfirmRemoveBot(bot)}
                             hitSlop={8}
                             style={styles.deleteBtn}
                           >
@@ -217,9 +245,11 @@ export default function SquadScreen() {
           visible={modalOpen}
           animationType="slide"
           transparent
+          statusBarTranslucent
           onRequestClose={() => setModalOpen(false)}
         >
-          <View style={styles.modalBackdrop}>
+          <KeyboardAvoidingView style={styles.modalBackdrop} behavior="padding">
+            <Pressable style={styles.backdropDismiss} onPress={() => setModalOpen(false)} />
             <View
               style={[
                 styles.modalCard,
@@ -240,11 +270,18 @@ export default function SquadScreen() {
                 </Pressable>
               </View>
 
-              <ScrollView contentContainerStyle={styles.modalBody}>
+              <ScrollView
+                contentContainerStyle={[
+                  styles.modalBody,
+                  { paddingBottom: Math.max(24, insets.bottom + 16) },
+                ]}
+                keyboardShouldPersistTaps="handled"
+              >
                 <View style={styles.previewRow}>
                   <BotAvatar
                     styleId={newStyle}
                     seed={newSeed}
+                    label={newName.trim() || newSeed}
                     bgColor={newBg}
                     size={76}
                     borderColor={theme.ruledLine}
@@ -428,8 +465,14 @@ export default function SquadScreen() {
                 </View>
 
                 <Pressable
+                  disabled={!canCreate}
                   onPress={handleCreateCompanion}
-                  style={[styles.saveBtn, { backgroundColor: theme.inkAccent }]}
+                  accessibilityState={{ disabled: !canCreate }}
+                  style={[
+                    styles.saveBtn,
+                    { backgroundColor: theme.inkAccent },
+                    !canCreate && styles.saveBtnDisabled,
+                  ]}
                 >
                   <Text style={[styles.saveBtnText, { fontFamily: PAPER_FONTS.uiBold }]}>
                     Add to My Squad
@@ -437,7 +480,7 @@ export default function SquadScreen() {
                 </Pressable>
               </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </PaperBackground>
@@ -460,8 +503,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 16,
   },
+  headerTextCol: {
+    flex: 1,
+    marginRight: 10,
+  },
   heading: {
     fontSize: 34,
+    lineHeight: 42,
   },
   subHeading: {
     fontSize: 12,
@@ -499,7 +547,7 @@ const styles = StyleSheet.create({
   },
   botName: {
     fontSize: 25,
-    lineHeight: 28,
+    lineHeight: 32,
   },
   deleteBtn: {
     padding: 4,
@@ -525,6 +573,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'flex-end',
+  },
+  backdropDismiss: {
+    flex: 1,
   },
   modalCard: {
     maxHeight: '85%',
@@ -604,6 +655,9 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     borderRadius: 14,
     alignItems: 'center',
+  },
+  saveBtnDisabled: {
+    opacity: 0.45,
   },
   saveBtnText: {
     color: '#FDFBF7',

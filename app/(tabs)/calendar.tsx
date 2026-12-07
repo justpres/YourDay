@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AppState,
   Image,
   Pressable,
   ScrollView,
@@ -30,7 +31,7 @@ const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 export default function CalendarScreen() {
   const router = useRouter();
-  const { theme, settings, store, archivedMemos } = useApp();
+  const { theme, settings, archivedMemos } = useApp();
   const [cursorMonth, setCursorMonth] = useState(() => startOfMonth(new Date()));
   const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
@@ -38,7 +39,19 @@ export default function CalendarScreen() {
 
   const year = cursorMonth.getFullYear();
   const monthIndex0 = cursorMonth.getMonth();
-  const [todayKey] = useState(() => formatLocalDateKey(Date.now()));
+  const [todayKey, setTodayKey] = useState(() => formatLocalDateKey(Date.now()));
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const nextKey = formatLocalDateKey(Date.now());
+        setTodayKey((prev) => (prev === nextKey ? prev : nextKey));
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
 
   const monthMemos = useMemo(() => {
     const start = new Date(year, monthIndex0, 1, 0, 0, 0, 0).getTime();
@@ -70,30 +83,88 @@ export default function CalendarScreen() {
       .map(([tag]) => tag);
   }, [archivedMemos]);
 
+  const trimmedSearch = searchText.trim();
+
   const displayedMemos = useMemo(() => {
-    if (searchText.trim().length > 0 || activeTag) {
-      return store.getAllArchivedMemos({
-        search: searchText,
-        tag: activeTag ?? undefined,
-      });
+    if (trimmedSearch.length > 0 || activeTag) {
+      let matched = archivedMemos;
+      if (activeTag) {
+        const normalizedTag = activeTag.trim().toLowerCase().replace(/^#/, '');
+        matched = matched.filter(
+          (m) =>
+            m.tags.some((t) => t.toLowerCase() === normalizedTag) ||
+            m.visionTags.some((t) => t.toLowerCase() === normalizedTag),
+        );
+      }
+      if (trimmedSearch.length > 0) {
+        const q = trimmedSearch.toLowerCase();
+        matched = matched.filter(
+          (m) =>
+            m.caption.toLowerCase().includes(q) ||
+            (m.mood ?? '').toLowerCase().includes(q) ||
+            (m.transcript ?? '').toLowerCase().includes(q) ||
+            (m.songOrActivityTag ?? '').toLowerCase().includes(q) ||
+            m.tags.some((t) => t.toLowerCase().includes(q)),
+        );
+      }
+      if (selectedDayKey) {
+        return matched.filter((m) => formatLocalDateKey(m.createdAt) === selectedDayKey);
+      }
+      return matched;
     }
     if (selectedDayKey) {
       return memosByDate.get(selectedDayKey) ?? [];
     }
     return monthMemos;
-  }, [searchText, activeTag, selectedDayKey, memosByDate, monthMemos, store]);
+  }, [trimmedSearch, activeTag, selectedDayKey, memosByDate, monthMemos, archivedMemos]);
+
+  const listTitle = useMemo(() => {
+    if (selectedDayKey && activeTag) return `${selectedDayKey} · #${activeTag}`;
+    if (selectedDayKey && trimmedSearch) return `Matches on ${selectedDayKey}`;
+    if (selectedDayKey) return `Pages on ${selectedDayKey}`;
+    if (activeTag && trimmedSearch) return `#${activeTag} Matches`;
+    if (activeTag) return `Tagged #${activeTag}`;
+    if (trimmedSearch) return 'Search Matches';
+    return `${format(cursorMonth, 'MMMM')} Archive`;
+  }, [selectedDayKey, activeTag, trimmedSearch, cursorMonth]);
+
+  const hasActiveFilter = Boolean(selectedDayKey || activeTag || trimmedSearch);
+
+  const handlePrevMonth = () => {
+    setSelectedDayKey(null);
+    setCursorMonth((m) => subMonths(m, 1));
+  };
+
+  const handleNextMonth = () => {
+    setSelectedDayKey(null);
+    setCursorMonth((m) => addMonths(m, 1));
+  };
 
   const firstWeekday = startOfMonth(cursorMonth).getDay();
   const totalDays = getDaysInMonth(cursorMonth);
-  const cells: (number | null)[] = [
-    ...Array.from({ length: firstWeekday }, () => null),
-    ...Array.from({ length: totalDays }, (_, idx) => idx + 1),
-  ];
+  const weeks = useMemo(() => {
+    const padded: (number | null)[] = [
+      ...Array.from({ length: firstWeekday }, () => null),
+      ...Array.from({ length: totalDays }, (_, idx) => idx + 1),
+    ];
+    while (padded.length % 7 !== 0) {
+      padded.push(null);
+    }
+    const rows: (number | null)[][] = [];
+    for (let i = 0; i < padded.length; i += 7) {
+      rows.push(padded.slice(i, i + 7));
+    }
+    return rows;
+  }, [firstWeekday, totalDays]);
 
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
           <Text
             style={[
               styles.heading,
@@ -182,7 +253,7 @@ export default function CalendarScreen() {
             ]}
           >
             <View style={styles.monthHeader}>
-              <Pressable onPress={() => setCursorMonth((m) => subMonths(m, 1))} hitSlop={10}>
+              <Pressable onPress={handlePrevMonth} hitSlop={10}>
                 <ChevronLeft size={20} color={theme.primaryInk} />
               </Pressable>
               <Text
@@ -193,7 +264,7 @@ export default function CalendarScreen() {
               >
                 {format(cursorMonth, 'MMMM yyyy')}
               </Text>
-              <Pressable onPress={() => setCursorMonth((m) => addMonths(m, 1))} hitSlop={10}>
+              <Pressable onPress={handleNextMonth} hitSlop={10}>
                 <ChevronRight size={20} color={theme.primaryInk} />
               </Pressable>
             </View>
@@ -213,63 +284,67 @@ export default function CalendarScreen() {
             </View>
 
             <View style={styles.grid}>
-              {cells.map((dayNum, idx) => {
-                if (!dayNum) {
-                  return <View key={`empty-${idx}`} style={styles.dayCell} />;
-                }
-                const cellDateKey = `${year}-${String(monthIndex0 + 1).padStart(2, '0')}-${String(
-                  dayNum,
-                ).padStart(2, '0')}`;
-                const dayMemos = memosByDate.get(cellDateKey) ?? [];
-                const isSelected = selectedDayKey === cellDateKey;
-                const isToday = cellDateKey === todayKey;
-                const latestMood = MOOD_OPTIONS.find((m) => m.id === dayMemos[0]?.mood);
-
-                return (
-                  <Pressable
-                    key={cellDateKey}
-                    onPress={() =>
-                      setSelectedDayKey(isSelected ? null : cellDateKey)
+              {weeks.map((week, rowIdx) => (
+                <View key={`week-${year}-${monthIndex0}-${rowIdx}`} style={styles.weekRow}>
+                  {week.map((dayNum, colIdx) => {
+                    if (!dayNum) {
+                      return <View key={`empty-${rowIdx}-${colIdx}`} style={styles.dayCell} />;
                     }
-                    style={[
-                      styles.dayCell,
-                      isSelected && {
-                        backgroundColor: theme.washiYellow,
-                        borderRadius: 10,
-                      },
-                      isToday &&
-                        !isSelected && {
-                          borderWidth: 1,
-                          borderColor: theme.inkAccent,
-                          borderRadius: 10,
-                        },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.dayNumber,
-                        {
-                          color: theme.primaryInk,
-                          fontFamily:
-                            dayMemos.length > 0 ? PAPER_FONTS.uiBold : PAPER_FONTS.uiRegular,
-                        },
-                      ]}
-                    >
-                      {dayNum}
-                    </Text>
-                    {dayMemos.length > 0 ? (
-                      <View
+                    const cellDateKey = `${year}-${String(monthIndex0 + 1).padStart(2, '0')}-${String(
+                      dayNum,
+                    ).padStart(2, '0')}`;
+                    const dayMemos = memosByDate.get(cellDateKey) ?? [];
+                    const isSelected = selectedDayKey === cellDateKey;
+                    const isToday = cellDateKey === todayKey;
+                    const latestMood = MOOD_OPTIONS.find((m) => m.id === dayMemos[0]?.mood);
+
+                    return (
+                      <Pressable
+                        key={cellDateKey}
+                        onPress={() =>
+                          setSelectedDayKey(isSelected ? null : cellDateKey)
+                        }
                         style={[
-                          styles.moodDot,
-                          { backgroundColor: latestMood?.dotColor ?? theme.inkAccent },
+                          styles.dayCell,
+                          isSelected && {
+                            backgroundColor: theme.washiYellow,
+                            borderRadius: 10,
+                          },
+                          isToday &&
+                            !isSelected && {
+                              borderWidth: 1,
+                              borderColor: theme.inkAccent,
+                              borderRadius: 10,
+                            },
                         ]}
-                      />
-                    ) : (
-                      <View style={styles.moodDotEmpty} />
-                    )}
-                  </Pressable>
-                );
-              })}
+                      >
+                        <Text
+                          style={[
+                            styles.dayNumber,
+                            {
+                              color: theme.primaryInk,
+                              fontFamily:
+                                dayMemos.length > 0 ? PAPER_FONTS.uiBold : PAPER_FONTS.uiRegular,
+                            },
+                          ]}
+                        >
+                          {dayNum}
+                        </Text>
+                        {dayMemos.length > 0 ? (
+                          <View
+                            style={[
+                              styles.moodDot,
+                              { backgroundColor: latestMood?.dotColor ?? theme.inkAccent },
+                            ]}
+                          />
+                        ) : (
+                          <View style={styles.moodDotEmpty} />
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
             </View>
           </View>
 
@@ -281,16 +356,16 @@ export default function CalendarScreen() {
                 { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
               ]}
             >
-              {selectedDayKey
-                ? `Pages on ${selectedDayKey}`
-                : activeTag
-                  ? `Tagged #${activeTag}`
-                  : searchText.trim()
-                    ? 'Search Matches'
-                    : `${format(cursorMonth, 'MMMM')} Archive`}
+              {listTitle}
             </Text>
-            {selectedDayKey ? (
-              <Pressable onPress={() => setSelectedDayKey(null)}>
+            {hasActiveFilter ? (
+              <Pressable
+                onPress={() => {
+                  setSelectedDayKey(null);
+                  setActiveTag(null);
+                  setSearchText('');
+                }}
+              >
                 <Text
                   style={[
                     styles.clearFilter,
@@ -459,11 +534,13 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   grid: {
+    gap: 2,
+  },
+  weekRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
   },
   dayCell: {
-    width: '14.285%',
+    flex: 1,
     aspectRatio: 1,
     alignItems: 'center',
     justifyContent: 'center',

@@ -12,11 +12,6 @@
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#FDFBF7",
     "icon": "./assets/icon.png",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#FDFBF7"
-    },
     "ios": {
       "bundleIdentifier": "app.yourday.notebook",
       "supportsTablet": false,
@@ -36,15 +31,29 @@
       },
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.READ_MEDIA_IMAGES",
-        "android.permission.READ_MEDIA_VIDEO",
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
+      ],
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO"
       ]
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "backgroundColor": "#FDFBF7",
+          "resizeMode": "contain",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#1C1B19"
+          }
+        }
+      ],
       "expo-sqlite",
       [
         "expo-font",
@@ -69,7 +78,8 @@
         "expo-image-picker",
         {
           "photosPermission": "Import photos into YourDay",
-          "cameraPermission": "Capture photo MyDays"
+          "cameraPermission": "Capture photo MyDays",
+          "microphonePermission": false
         }
       ],
       [
@@ -79,6 +89,7 @@
             "buildArchs": [
               "arm64-v8a"
             ],
+            "useDayNightTheme": true,
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": false,
             "useLegacyPackaging": true,

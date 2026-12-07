@@ -13,6 +13,7 @@ const HEAVY_EMOTIONS: ReadonlySet<EmotionCategory> = new Set([
 ]);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const IMPLICIT_TOPICS: ReadonlySet<string> = new Set(['night']);
 
 export async function analyzeUserPatterns(
   source: IPatternMemoSource,
@@ -26,11 +27,17 @@ export async function analyzeUserPatterns(
   const timeOfDay = getTimeBucketForTimestamp(nowMs);
   const nowDate = new Date(nowMs);
 
+  const countMomentsInMonth = source.countMomentsInMonth as (
+    year: number,
+    monthIndex0: number,
+    nowMs?: number,
+  ) => Promise<number>;
+
   const [recentMemos, latestTimestamp, weeklyTopicCounts, momentsThisMonth] = await Promise.all([
     source.getRecentNonBurnedMemos(5, nowMs),
     source.getLatestMemoTimestamp(nowMs),
     source.countTopicsSince(nowMs - 7 * DAY_MS, nowMs),
-    source.countMomentsInMonth(nowDate.getFullYear(), nowDate.getMonth()),
+    countMomentsInMonth.call(source, nowDate.getFullYear(), nowDate.getMonth(), nowMs),
   ]);
 
   let consecutiveHeavyMoods = HEAVY_EMOTIONS.has(currentEmotion) ? 1 : 0;
@@ -47,16 +54,24 @@ export async function analyzeUserPatterns(
   const daysSinceLastPost =
     latestTimestamp != null ? Math.floor((nowMs - latestTimestamp) / DAY_MS) : 0;
 
-  // Include current topics when checking for a recurring weekly topic era
-  const mergedWeeklyCounts: Record<string, number> = { ...weeklyTopicCounts };
-  for (const topic of new Set(currentTopics)) {
-    mergedWeeklyCounts[topic] = (mergedWeeklyCounts[topic] ?? 0) + 1;
+  // Include current topics when checking for a recurring weekly topic era (prototype-safe Map)
+  const mergedCountsMap = new Map<string, number>();
+  for (const [topic, count] of Object.entries(weeklyTopicCounts)) {
+    if (typeof count === 'number' && Number.isFinite(count)) {
+      mergedCountsMap.set(topic, count);
+    }
   }
+  const uniqueCurrentTopics = Array.from(new Set(currentTopics));
+  for (const topic of uniqueCurrentTopics) {
+    mergedCountsMap.set(topic, (mergedCountsMap.get(topic) ?? 0) + 1);
+  }
+  const mergedWeeklyCounts: Record<string, number> = Object.fromEntries(mergedCountsMap);
 
   let recurringTopic: string | null = null;
   let maxTopicCount = 0;
-  for (const topic of currentTopics) {
-    const count = mergedWeeklyCounts[topic] ?? 0;
+  for (const topic of uniqueCurrentTopics) {
+    if (IMPLICIT_TOPICS.has(topic)) continue;
+    const count = mergedCountsMap.get(topic) ?? 0;
     if (count >= 3 && count > maxTopicCount) {
       maxTopicCount = count;
       recurringTopic = topic;

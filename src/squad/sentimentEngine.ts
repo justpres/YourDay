@@ -1,10 +1,24 @@
 import { afinn165 } from 'afinn-165';
 import { CUSTOM_MOOD_LEXICON, MOOD_OPTIONS, NEGATION_WORDS } from '@/constants';
-import type { EmotionCategory, MoodId, SentimentResult } from '@/types';
+import type { EmotionCategory, LexiconEntry, MoodId, SentimentResult } from '@/types';
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
+const PHRASE_LEXICON: { phrase: string; words: string[]; entry: LexiconEntry }[] = Object.entries(
+  CUSTOM_MOOD_LEXICON,
+)
+  .filter(([key]) => key.includes(' '))
+  .map(([phrase, entry]) => ({
+    phrase,
+    words: phrase.toLowerCase().split(/\s+/).filter(Boolean),
+    entry,
+  }))
+  .sort((a, b) => b.words.length - a.words.length);
 
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
     .replace(/[^a-z0-9'\s-]/g, ' ')
     .split(/\s+/)
     .filter(Boolean);
@@ -24,34 +38,56 @@ export function analyzeSentimentAndMood(input: {
     .join(' ')
     .trim();
 
-  const lowerText = combinedText.toLowerCase();
   const tokens = tokenize(combinedText);
 
   let score = 0;
   const matchedKeywords: string[] = [];
-  const emotionVotes: Partial<Record<EmotionCategory, number>> = {};
+  const emotionVotes = new Map<EmotionCategory, number>();
 
   const voteEmotion = (emotion: EmotionCategory, weight = 1) => {
-    emotionVotes[emotion] = (emotionVotes[emotion] ?? 0) + weight;
+    emotionVotes.set(emotion, (emotionVotes.get(emotion) ?? 0) + weight);
   };
 
-  // Multi-word phrases in CUSTOM_MOOD_LEXICON
-  for (const [phrase, entry] of Object.entries(CUSTOM_MOOD_LEXICON)) {
-    if (phrase.includes(' ') && lowerText.includes(phrase)) {
-      score += entry.score;
-      matchedKeywords.push(phrase);
-      voteEmotion(entry.emotion, 2);
-    }
-  }
-
   for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
     const prev = i > 0 ? tokens[i - 1] : '';
     const isNegated = NEGATION_WORDS.has(prev);
     const mult = isNegated ? -1 : 1;
 
-    const custom = CUSTOM_MOOD_LEXICON[token];
-    if (custom) {
+    // Check multi-word phrases first (enforces word boundaries, negation, and prevents double-counting)
+    let matchedPhrase: (typeof PHRASE_LEXICON)[number] | null = null;
+    for (const candidate of PHRASE_LEXICON) {
+      if (i + candidate.words.length > tokens.length) continue;
+      let allMatch = true;
+      for (let k = 0; k < candidate.words.length; k += 1) {
+        if (tokens[i + k] !== candidate.words[k]) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        matchedPhrase = candidate;
+        break;
+      }
+    }
+
+    if (matchedPhrase) {
+      const { phrase, words, entry } = matchedPhrase;
+      score += entry.score * mult;
+      matchedKeywords.push(phrase);
+      if (isNegated && entry.score > 0) {
+        voteEmotion('heavy_sad', 1.5);
+      } else if (isNegated && entry.score < 0) {
+        voteEmotion('peaceful', 1);
+      } else {
+        voteEmotion(entry.emotion, 2);
+      }
+      i += words.length - 1;
+      continue;
+    }
+
+    const token = tokens[i];
+    if (hasOwn.call(CUSTOM_MOOD_LEXICON, token)) {
+      const custom = CUSTOM_MOOD_LEXICON[token];
       score += custom.score * mult;
       matchedKeywords.push(token);
       if (isNegated && custom.score > 0) {
@@ -64,10 +100,12 @@ export function analyzeSentimentAndMood(input: {
       continue;
     }
 
-    const afinnScore = afinn165[token];
-    if (typeof afinnScore === 'number') {
-      score += afinnScore * mult;
-      matchedKeywords.push(token);
+    if (hasOwn.call(afinn165, token)) {
+      const afinnScore = afinn165[token];
+      if (typeof afinnScore === 'number') {
+        score += afinnScore * mult;
+        matchedKeywords.push(token);
+      }
     }
   }
 
@@ -89,25 +127,27 @@ export function analyzeSentimentAndMood(input: {
 
   let detectedEmotion: EmotionCategory = 'neutral';
   let bestWeight = 0;
-  for (const [emotion, weight] of Object.entries(emotionVotes) as [EmotionCategory, number][]) {
+  for (const [emotion, weight] of emotionVotes.entries()) {
     if (weight > bestWeight) {
       bestWeight = weight;
       detectedEmotion = emotion;
     }
   }
 
+  const safeScore = Number.isFinite(score) ? score : 0;
+
   if (detectedEmotion === 'neutral') {
-    if (score >= 3) detectedEmotion = 'excited_proud';
-    else if (score >= 1) detectedEmotion = 'peaceful';
-    else if (score <= -3) detectedEmotion = 'heavy_sad';
-    else if (score <= -1) detectedEmotion = 'tired_burnt_out';
+    if (safeScore >= 3) detectedEmotion = 'excited_proud';
+    else if (safeScore >= 1) detectedEmotion = 'peaceful';
+    else if (safeScore <= -3) detectedEmotion = 'heavy_sad';
+    else if (safeScore <= -1) detectedEmotion = 'tired_burnt_out';
   }
 
-  const comparative = tokens.length > 0 ? Number((score / tokens.length).toFixed(3)) : 0;
-  const clampedEnergy = Math.max(1, Math.min(5, Math.round(3 + score / 3)));
+  const comparative = tokens.length > 0 ? Number((safeScore / tokens.length).toFixed(3)) : 0;
+  const clampedEnergy = Math.max(1, Math.min(5, Math.round(3 + safeScore / 3)));
 
   return {
-    score: Number(score.toFixed(2)),
+    score: Number(safeScore.toFixed(2)),
     comparative,
     emotion: detectedEmotion,
     matchedKeywords: Array.from(new Set(matchedKeywords)),

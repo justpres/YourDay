@@ -10,17 +10,14 @@ export function buildLocalExportZipBytes(store: YourDayStore, nowMs = Date.now()
   memoCount: number;
   mediaCount: number;
 } {
-  const memos = store.getAllArchivedMemos({ nowMs });
+  const memos = store.getAllArchivedMemos({ nowMs }).filter((m) => !m.isBurnMode);
+  const sealedCapsules = store.getSealedTimeCapsules(nowMs);
   const bots = store.getSquadBots();
   const highlights = store.getHighlights();
   const reactionsByMemo: Record<string, ReturnType<YourDayStore['getAllReactionsForMemo']>> = {};
 
-  let mediaCount = 0;
   for (const memo of memos) {
     reactionsByMemo[memo.id] = store.getAllReactionsForMemo(memo.id);
-    if (memo.mediaUri || memo.audioUri) {
-      mediaCount += 1;
-    }
   }
 
   const journalPayload = {
@@ -28,7 +25,9 @@ export function buildLocalExportZipBytes(store: YourDayStore, nowMs = Date.now()
     motto: 'This app belongs to you, and for you only.',
     exportedAt: new Date(nowMs).toISOString(),
     memoCount: memos.length,
+    sealedCapsuleCount: sealedCapsules.length,
     memos,
+    sealedCapsules,
     reactionsByMemo,
     squadBots: bots,
     highlights,
@@ -52,10 +51,11 @@ export function buildLocalExportZipBytes(store: YourDayStore, nowMs = Date.now()
     'yourday-readable.md': utf8ToBytes(readableLines),
   });
 
+  // Export bundle currently contains JSON + Markdown only (no binary media files).
   return {
     zipBytes,
     memoCount: memos.length,
-    mediaCount,
+    mediaCount: 0,
   };
 }
 
@@ -67,7 +67,7 @@ export async function exportLocalBackupZip(
   const { zipBytes, memoCount, mediaCount } = buildLocalExportZipBytes(store, nowMs);
   const fileName = `YourDay_Backup_${new Date(nowMs).toISOString().slice(0, 10)}.zip`;
   const targetFile = new File(Paths.cache, fileName);
-  targetFile.write(zipBytes);
+  await targetFile.write(zipBytes);
 
   if (options?.share) {
     const canShare = await Sharing.isAvailableAsync();

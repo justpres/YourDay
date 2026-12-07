@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Image,
@@ -52,13 +52,13 @@ export default function ComposerScreen() {
     suggestedMood?: string;
   }>();
 
-  const { theme, settings, createMemo } = useApp();
+  const { theme, settings, createMemo, suppressAutoLock } = useApp();
 
   const initialKind: MemoKind =
     params.mode === 'photo' ? 'photo' : params.mode === 'checkin' ? 'checkin' : 'text';
 
   const [kind, setKind] = useState<MemoKind>(initialKind);
-  const [caption, setCaption] = useState(params.promptText ? '' : '');
+  const [caption, setCaption] = useState('');
   const [mediaUri, setMediaUri] = useState<string | null>(null);
   const [cardBg, setCardBg] = useState<string>(PAPER_CARD_SWATCHES[1]);
   const [mood, setMood] = useState<MoodId | null>(
@@ -79,17 +79,49 @@ export default function ComposerScreen() {
   const [pollOptB, setPollOptB] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
+
+  // Recover Android ImagePicker result if MainActivity was destroyed while camera/cropper ran
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    let active = true;
+    ImagePicker.getPendingResultAsync()
+      .then((pending) => {
+        if (!active || !pending) return;
+        if ('canceled' in pending && !pending.canceled && pending.assets?.[0]?.uri) {
+          setMediaUri(pending.assets[0].uri);
+          setKind('photo');
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSelectKind = (nextKind: MemoKind) => {
+    setKind(nextKind);
+    if (nextKind !== 'photo') {
+      setMediaUri(null);
+    }
+  };
+
   const handlePickPhoto = async (fromCamera: boolean) => {
+    suppressAutoLock(true);
     try {
-      const perm = fromCamera
-        ? await ImagePicker.requestCameraPermissionsAsync()
-        : await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('Permission needed', 'Allow camera/photo access to attach a photo to YourDay.');
-        return;
+      if (fromCamera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Permission needed', 'Allow camera access to capture a photo for YourDay.');
+          return;
+        }
       }
       const res = fromCamera
-        ? await ImagePicker.launchCameraAsync({ quality: 0.85, allowsEditing: true })
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            quality: 0.85,
+            allowsEditing: true,
+          })
         : await ImagePicker.launchImageLibraryAsync({
             mediaTypes: ['images'],
             quality: 0.85,
@@ -100,14 +132,30 @@ export default function ComposerScreen() {
         setKind('photo');
       }
     } catch {
-      Alert.alert('Camera unavailable', 'Try picking an image from your photo library instead.');
+      Alert.alert(
+        fromCamera ? 'Camera unavailable' : 'Photo library unavailable',
+        fromCamera
+          ? 'Try picking an image from your photo library instead.'
+          : 'Unable to open your photo library right now. Please try again.',
+      );
+    } finally {
+      suppressAutoLock(false);
     }
   };
 
   const handlePost = async () => {
     if (saving) return;
-    if (!caption.trim() && !mediaUri && kind !== 'checkin') {
+    const effectiveMediaUri = kind === 'photo' ? mediaUri : null;
+    if (!caption.trim() && !effectiveMediaUri && kind !== 'checkin') {
       Alert.alert('Empty page', 'Write a quick thought, attach a photo, or pick a mood check-in.');
+      return;
+    }
+
+    if (includePoll && (!pollQuestion.trim() || !pollOptA.trim() || !pollOptB.trim())) {
+      Alert.alert(
+        'Finish your poll',
+        'Enter a poll question plus both Option A and Option B, or switch off the poll sticker.',
+      );
       return;
     }
 
@@ -119,7 +167,7 @@ export default function ComposerScreen() {
         .filter(Boolean);
 
       const stickers: InteractiveSticker[] = [];
-      if (includePoll && pollQuestion.trim() && pollOptA.trim() && pollOptB.trim()) {
+      if (includePoll) {
         stickers.push({
           id: `poll-${Date.now()}`,
           kind: 'poll',
@@ -139,7 +187,7 @@ export default function ComposerScreen() {
       await createMemo({
         kind,
         caption: finalCaption,
-        mediaUri,
+        mediaUri: effectiveMediaUri,
         cardBackground: kind === 'photo' ? null : cardBg,
         mood,
         weatherLabel: weather,
@@ -156,6 +204,11 @@ export default function ComposerScreen() {
         () => undefined,
       );
       router.back();
+    } catch {
+      Alert.alert(
+        'Could not save page',
+        'Something went wrong while saving your page locally. Please try again.',
+      );
     } finally {
       setSaving(false);
     }
@@ -166,10 +219,7 @@ export default function ComposerScreen() {
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
       <SafeAreaView style={styles.safe}>
-        <KeyboardAvoidingView
-          style={styles.flex}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
           {/* Top Bar */}
           <View style={[styles.topBar, { borderBottomColor: theme.ruledLine }]}>
             <Pressable onPress={() => router.back()} hitSlop={12}>
@@ -186,22 +236,30 @@ export default function ComposerScreen() {
             <Pressable
               disabled={saving}
               onPress={handlePost}
-              style={[styles.postBtn, { backgroundColor: theme.inkAccent }]}
+              accessibilityState={{ disabled: saving }}
+              style={[
+                styles.postBtn,
+                { backgroundColor: theme.inkAccent },
+                saving && styles.postBtnDisabled,
+              ]}
             >
               <Send size={14} color="#FDFBF7" />
               <Text style={[styles.postBtnText, { fontFamily: PAPER_FONTS.uiBold }]}>
-                {isCapsule ? 'Seal' : 'Post'}
+                {saving ? 'Saving...' : isCapsule ? 'Seal' : 'Post'}
               </Text>
             </Pressable>
           </View>
 
-          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          <ScrollView
+            contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
+            keyboardShouldPersistTaps="handled"
+          >
             {/* Format Switcher */}
             <View style={styles.modeRow}>
               {(['text', 'photo', 'checkin'] as MemoKind[]).map((m) => (
                 <Pressable
                   key={m}
-                  onPress={() => setKind(m)}
+                  onPress={() => handleSelectKind(m)}
                   style={[
                     styles.modeTab,
                     {
@@ -297,6 +355,7 @@ export default function ComposerScreen() {
                   value={caption}
                   onChangeText={setCaption}
                   multiline
+                  textAlignVertical="top"
                   placeholder="Write a quick caption underneath..."
                   placeholderTextColor={theme.pencilSecondary}
                   style={[
@@ -317,6 +376,7 @@ export default function ComposerScreen() {
                   value={caption}
                   onChangeText={setCaption}
                   multiline
+                  textAlignVertical="top"
                   placeholder={
                     kind === 'checkin'
                       ? 'Optional 1-line note about how today feels...'
@@ -741,6 +801,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 18,
   },
+  postBtnDisabled: {
+    opacity: 0.55,
+  },
   postBtnText: {
     color: '#FDFBF7',
     fontSize: 13,
@@ -819,6 +882,7 @@ const styles = StyleSheet.create({
     lineHeight: 30,
     textAlign: 'center',
     minHeight: 140,
+    paddingTop: 14,
   },
   swatchRow: {
     flexDirection: 'row',
@@ -854,7 +918,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   vibeCard: {
-    width: '48.5%',
+    width: '48%',
     padding: 10,
     borderRadius: 12,
     borderWidth: 1,

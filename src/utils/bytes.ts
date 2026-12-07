@@ -134,10 +134,18 @@ export function base64ToBytes(base64: string): Uint8Array {
   let outIdx = 0;
 
   for (let i = 0; i < len; i += 4) {
-    const v0 = BASE64_LOOKUP[padded.charCodeAt(i)];
-    const v1 = BASE64_LOOKUP[padded.charCodeAt(i + 1)];
-    const v2 = BASE64_LOOKUP[padded.charCodeAt(i + 2)];
-    const v3 = BASE64_LOOKUP[padded.charCodeAt(i + 3)];
+    const c0 = padded.charCodeAt(i);
+    const c1 = padded.charCodeAt(i + 1);
+    const c2 = padded.charCodeAt(i + 2);
+    const c3 = padded.charCodeAt(i + 3);
+    if (c0 > 255 || c1 > 255 || c2 > 255 || c3 > 255) {
+      throw new Error('Invalid base64 character encountered');
+    }
+
+    const v0 = BASE64_LOOKUP[c0];
+    const v1 = BASE64_LOOKUP[c1];
+    const v2 = BASE64_LOOKUP[c2];
+    const v3 = BASE64_LOOKUP[c3];
 
     if (v0 < 0 || v1 < 0 || v2 === -1 || v3 === -1) {
       throw new Error('Invalid base64 character encountered');
@@ -176,5 +184,10 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 export function toForwardSlashPath(inputPath: string): string {
-  return inputPath.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const normalized = inputPath.replace(/\\/g, '/');
+  const schemeMatch = normalized.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/\/?)(.*)$/);
+  if (schemeMatch) {
+    return `${schemeMatch[1]}${schemeMatch[2].replace(/\/+/g, '/')}`;
+  }
+  return normalized.replace(/\/+/g, '/');
 }
