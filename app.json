@@ -18,7 +18,7 @@
       "backgroundColor": "#FDFBF7"
     },
     "ios": {
-      "bundleIdentifier": "app.yourday.private",
+      "bundleIdentifier": "app.yourday.notebook",
       "supportsTablet": false,
       "infoPlist": {
         "NSCameraUsageDescription": "Capture photo and video MyDays",
@@ -29,7 +29,7 @@
       }
     },
     "android": {
-      "package": "app.yourday.private",
+      "package": "app.yourday.notebook",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FDFBF7"
