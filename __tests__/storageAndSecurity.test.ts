@@ -6,7 +6,8 @@ import {
   shouldShowLockGate,
   verifyUserPin,
 } from '@/security/lockService';
-import { InMemoryYourDayStore } from '@/storage/database';
+import { InMemoryYourDayStore, SQLiteYourDayStore } from '@/storage/database';
+import type { SQLiteDatabase } from 'expo-sqlite';
 import { buildLocalExportZipBytes } from '@/storage/exportService';
 import {
   DAY_PAPER_THEME,
@@ -39,6 +40,28 @@ function createSampleMemo(overrides: Partial<MemoRecord> = {}): MemoRecord {
 }
 
 describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Security', () => {
+  it('initializes SQLiteYourDayStore on a fresh empty DB without recursing', () => {
+    const execSync = jest.fn();
+    const runSync = jest.fn(() => ({ changes: 1, lastInsertRowId: 1 }));
+    const getFirstSync = jest.fn((sql: string) => {
+      if (sql.includes('COUNT(*)')) return { count: 0 };
+      return null;
+    });
+    const fakeDb = {
+      execSync,
+      runSync,
+      getFirstSync,
+      getAllSync: jest.fn(() => []),
+      withTransactionSync: jest.fn((fn: () => void) => fn()),
+      closeSync: jest.fn(),
+    } as unknown as SQLiteDatabase;
+
+    const sqliteStore = new SQLiteYourDayStore(fakeDb);
+    expect(() => sqliteStore.init()).not.toThrow();
+    // Seeds 4 default squad bots + 1 default app_settings row
+    expect(runSync).toHaveBeenCalledTimes(5);
+  });
+
   it('handles 12h/24h/48h expiry, Release/Burn permanent purge, On This Day, and search/tag filtering', () => {
     const store = new InMemoryYourDayStore();
     const now = new Date(2026, 11, 7, 12, 0, 0).getTime();

@@ -8,6 +8,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { LockGateOverlay } from '@/components/LockGateOverlay';
 import { AppProvider, useApp } from '@/context/AppContext';
 import { DAY_PAPER_THEME } from '@/theme/tokens';
@@ -34,7 +35,7 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Caveat_600SemiBold,
     PatrickHand_400Regular,
     Nunito_400Regular,
@@ -42,7 +43,7 @@ export default function RootLayout() {
     Nunito_700Bold,
   });
 
-  if (!fontsLoaded) {
+  if (!fontsLoaded && !fontError) {
     return (
       <View style={[styles.loading, { backgroundColor: DAY_PAPER_THEME.paperCanvas }]}>
         <ActivityIndicator size="large" color={DAY_PAPER_THEME.inkAccent} />
@@ -51,13 +52,15 @@ export default function RootLayout() {
   }
 
   return (
-    <GestureHandlerRootView style={styles.flex}>
-      <SafeAreaProvider>
-        <AppProvider>
-          <RootNavigator />
-        </AppProvider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    <ErrorBoundary>
+      <GestureHandlerRootView style={styles.flex}>
+        <SafeAreaProvider>
+          <AppProvider>
+            <RootNavigator />
+          </AppProvider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    </ErrorBoundary>
   );
 }
 

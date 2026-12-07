@@ -14,8 +14,6 @@ import type {
 import { deleteLocalMediaFile } from './paths';
 
 const SCHEMA_SQL = `
-PRAGMA journal_mode = WAL;
-
 CREATE TABLE IF NOT EXISTS memos (
   id TEXT PRIMARY KEY NOT NULL,
   kind TEXT NOT NULL,
@@ -331,6 +329,12 @@ export class SQLiteYourDayStore implements YourDayStore {
 
   init(): void {
     if (this.initialized) return;
+    this.initialized = true;
+    try {
+      this.db.execSync('PRAGMA journal_mode = WAL;');
+    } catch {
+      // Some Android filesystems ignore WAL pragma; continue safely
+    }
     this.db.execSync(SCHEMA_SQL);
     const botCount = this.db.getFirstSync<{ count: number }>(
       'SELECT COUNT(*) as count FROM squad_bots',
@@ -349,7 +353,6 @@ export class SQLiteYourDayStore implements YourDayStore {
         JSON.stringify(DEFAULT_APP_SETTINGS),
       );
     }
-    this.initialized = true;
   }
 
   insertMemo(memo: MemoRecord): void {
@@ -1079,8 +1082,13 @@ let singletonStore: YourDayStore | null = null;
 
 export function getYourDayStore(): YourDayStore {
   if (!singletonStore) {
-    singletonStore = new SQLiteYourDayStore();
-    singletonStore.init();
+    try {
+      const sqliteStore = new SQLiteYourDayStore();
+      sqliteStore.init();
+      singletonStore = sqliteStore;
+    } catch {
+      singletonStore = new InMemoryYourDayStore();
+    }
   }
   return singletonStore;
 }

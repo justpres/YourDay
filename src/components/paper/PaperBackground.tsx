@@ -1,6 +1,5 @@
-import React from 'react';
-import { StyleSheet, View, type ViewProps } from 'react-native';
-import Svg, { Circle, Defs, Line, Pattern, Rect } from 'react-native-svg';
+import React, { useMemo } from 'react';
+import { StyleSheet, useWindowDimensions, View, type ViewProps } from 'react-native';
 import type { PaperStyle, PaperThemeTokens } from '@/types';
 
 interface PaperBackgroundProps extends ViewProps {
@@ -10,6 +9,9 @@ interface PaperBackgroundProps extends ViewProps {
   children?: React.ReactNode;
 }
 
+const RULED_SPACING = 32;
+const DOT_SPACING = 24;
+
 export function PaperBackground({
   theme,
   paperStyle,
@@ -18,50 +20,69 @@ export function PaperBackground({
   children,
   ...rest
 }: PaperBackgroundProps) {
+  const { width, height } = useWindowDimensions();
+
+  const ruledLineOffsets = useMemo(() => {
+    const count = Math.max(12, Math.ceil(Math.max(height, 800) / RULED_SPACING) + 2);
+    return Array.from({ length: count }, (_, idx) => (idx + 1) * RULED_SPACING);
+  }, [height]);
+
+  const dotRows = useMemo(() => {
+    if (paperStyle !== 'dot_grid') return [];
+    const rows = Math.max(16, Math.ceil(Math.max(height, 800) / DOT_SPACING) + 1);
+    return Array.from({ length: rows }, (_, idx) => idx);
+  }, [height, paperStyle]);
+
+  const dotCols = useMemo(() => {
+    if (paperStyle !== 'dot_grid') return [];
+    const cols = Math.max(10, Math.floor(Math.max(width, 360) / DOT_SPACING));
+    return Array.from({ length: cols }, (_, idx) => idx);
+  }, [width, paperStyle]);
+
   return (
     <View style={[styles.container, { backgroundColor: theme.paperCanvas }, style]} {...rest}>
-      {paperStyle !== 'blank_sketchbook' ? (
-        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%">
-            <Defs>
-              {paperStyle === 'classic_ruled' ? (
-                <Pattern id="ruled-lines" width="32" height="32" patternUnits="userSpaceOnUse">
-                  <Line
-                    x1="0"
-                    y1="31.5"
-                    x2="32"
-                    y2="31.5"
-                    stroke={theme.ruledLine}
-                    strokeWidth="1"
-                  />
-                </Pattern>
-              ) : (
-                <Pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-                  <Circle cx="12" cy="12" r="1.25" fill={theme.ruledLine} />
-                </Pattern>
-              )}
-            </Defs>
-            <Rect
-              x="0"
-              y="0"
-              width="100%"
-              height="100%"
-              fill={paperStyle === 'classic_ruled' ? 'url(#ruled-lines)' : 'url(#dot-grid)'}
+      {paperStyle === 'classic_ruled' ? (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.clip]}>
+          {ruledLineOffsets.map((top) => (
+            <View
+              key={top}
+              style={[
+                styles.ruledLine,
+                {
+                  top,
+                  backgroundColor: theme.ruledLine,
+                },
+              ]}
             />
-            {paperStyle === 'classic_ruled' && showMarginLine ? (
-              <Line
-                x1="34"
-                y1="0"
-                x2="34"
-                y2="100%"
-                stroke={theme.marginLine}
-                strokeWidth="1.2"
-                strokeOpacity={0.75}
-              />
-            ) : null}
-          </Svg>
+          ))}
+          {showMarginLine ? (
+            <View
+              style={[
+                styles.marginLine,
+                {
+                  backgroundColor: theme.marginLine,
+                },
+              ]}
+            />
+          ) : null}
         </View>
       ) : null}
+
+      {paperStyle === 'dot_grid' ? (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.clip, styles.dotGrid]}>
+          {dotRows.map((rowIdx) => (
+            <View key={rowIdx} style={styles.dotRow}>
+              {dotCols.map((colIdx) => (
+                <View
+                  key={colIdx}
+                  style={[styles.dot, { backgroundColor: theme.ruledLine }]}
+                />
+              ))}
+            </View>
+          ))}
+        </View>
+      ) : null}
+
       {children}
     </View>
   );
@@ -70,5 +91,36 @@ export function PaperBackground({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  clip: {
+    overflow: 'hidden',
+  },
+  ruledLine: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 1,
+  },
+  marginLine: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 34,
+    width: 1.25,
+    opacity: 0.75,
+  },
+  dotGrid: {
+    paddingTop: 12,
+    paddingHorizontal: 12,
+    gap: DOT_SPACING - 3,
+  },
+  dotRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  dot: {
+    width: 2.5,
+    height: 2.5,
+    borderRadius: 1.25,
   },
 });
