@@ -1,9 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { Caveat_600SemiBold } from '@expo-google-fonts/caveat';
-import { Nunito_400Regular, Nunito_600SemiBold, Nunito_700Bold } from '@expo-google-fonts/nunito';
-import { PatrickHand_400Regular } from '@expo-google-fonts/patrick-hand';
-import { useFonts } from 'expo-font';
+import { StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -11,7 +7,6 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { LockGateOverlay } from '@/components/LockGateOverlay';
 import { AppProvider, useApp } from '@/context/AppContext';
-import { DAY_PAPER_THEME } from '@/theme/tokens';
 
 function RootNavigator() {
   const { theme } = useApp();
@@ -35,22 +30,6 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
-  const [fontsLoaded, fontError] = useFonts({
-    Caveat_600SemiBold,
-    PatrickHand_400Regular,
-    Nunito_400Regular,
-    Nunito_600SemiBold,
-    Nunito_700Bold,
-  });
-
-  if (!fontsLoaded && !fontError) {
-    return (
-      <View style={[styles.loading, { backgroundColor: DAY_PAPER_THEME.paperCanvas }]}>
-        <ActivityIndicator size="large" color={DAY_PAPER_THEME.inkAccent} />
-      </View>
-    );
-  }
-
   return (
     <ErrorBoundary>
       <GestureHandlerRootView style={styles.flex}>
@@ -67,10 +46,5 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   flex: {
     flex: 1,
-  },
-  loading: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });
