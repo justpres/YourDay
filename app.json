@@ -62,9 +62,18 @@
         }
       ],
       [
-        "expo-camera",
+        "expo-build-properties",
         {
-          "cameraPermission": "Capture photo and video MyDays"
+          "android": {
+            "buildArchs": [
+              "arm64-v8a"
+            ],
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "useLegacyPackaging": true,
+            "enableBundleCompression": true,
+            "gifEnabled": false
+          }
         }
       ]
     ],
