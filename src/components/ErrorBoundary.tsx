@@ -19,7 +19,18 @@ export class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[YourDay ErrorBoundary]', error, info.componentStack);
-    SplashScreen.hideAsync().catch(() => undefined);
+    try {
+      if (typeof SplashScreen.hide === 'function') {
+        SplashScreen.hide();
+      }
+    } catch {
+      // Ignore sync hide failures
+    }
+    try {
+      SplashScreen.hideAsync().catch(() => undefined);
+    } catch {
+      // Ignore async hide failures
+    }
   }
 
   handleReset = () => {

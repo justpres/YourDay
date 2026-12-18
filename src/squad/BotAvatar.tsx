@@ -15,6 +15,28 @@ interface BotAvatarProps {
   style?: ViewStyle;
 }
 
+class AvatarSvgErrorBoundary extends React.Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    // Gracefully show monogram badge if native SVG rendering fails
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
+
 export function BotAvatar({
   styleId,
   seed,
@@ -73,13 +95,15 @@ export function BotAvatar({
       ]}
     >
       {svgXml && !hasSvgError ? (
-        <SvgXml
-          xml={svgXml}
-          width={innerSize}
-          height={innerSize}
-          onError={handleSvgError}
-          fallback={fallbackNode}
-        />
+        <AvatarSvgErrorBoundary key={svgXml} fallback={fallbackNode}>
+          <SvgXml
+            xml={svgXml}
+            width={innerSize}
+            height={innerSize}
+            onError={handleSvgError}
+            fallback={fallbackNode}
+          />
+        </AvatarSvgErrorBoundary>
       ) : (
         fallbackNode
       )}

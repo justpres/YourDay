@@ -70,8 +70,14 @@ function scoreTemplate(
   if (template.vibe === effectiveVibe) score += 8;
   else return -1;
 
-  if (template.language === bot.languageVibe) score += 5;
-  else if (template.language === 'soft_english') score += 1;
+  if (template.language === bot.languageVibe) {
+    score += 12;
+  } else if (template.language === 'soft_english') {
+    score += 1;
+  } else {
+    // Prevent Taglish or Minimalist phrasing from leaking into bots set to a different tone
+    return -1;
+  }
 
   if (template.pattern) {
     if (pattern.triggeredInsights.includes(template.pattern)) {
@@ -176,19 +182,21 @@ export function generateSquadReactions(
   });
 
   const noteWriterIds = new Set(rankedBots.slice(0, noteCap).map((b) => b.id));
+  const firstViewerId = rankedBots[0]?.id ?? activeBots[0]?.id;
   const usedInThisMemo = new Set<string>();
 
   const pollSticker = memo.stickers.find((s) => s.kind === 'poll');
   const sliderSticker = memo.stickers.find((s) => s.kind === 'slider');
   const promptSticker = memo.stickers.find((s) => s.kind === 'prompt_box');
 
-  const reactions: BotReaction[] = activeBots.map((bot, idx) => {
+  const reactions: BotReaction[] = activeBots.map((bot) => {
     const [minSec, maxSec] = bot.delayRangeSec;
     const span = Math.max(1, maxSec - minSec);
-    // Keep first viewer quick so checking right after posting feels alive
+    // Keep top-affinity viewer quick so checking right after posting feels alive
     const windowMultiplier = isBotInActiveWindow(bot, postHour) ? 1 : 1.35;
     const rawDelaySec = Math.max(1, Math.round((minSec + rand() * span) * windowMultiplier));
-    const delaySec = idx === 0 ? Math.max(1, Math.min(rawDelaySec, 12)) : rawDelaySec;
+    const delaySec =
+      bot.id === firstViewerId ? Math.max(1, Math.min(rawDelaySec, 12)) : rawDelaySec;
     const viewedAt = memo.createdAt + delaySec * 1000;
 
     const emoji = pickWeightedEmoji(bot, effectiveVibe, pattern, rand);

@@ -8,7 +8,6 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  Text,
   TextInput,
   View,
 } from 'react-native';
@@ -25,7 +24,8 @@ import {
   X,
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { PaperBackground, PolaroidCard, StickyNote } from '@/components/paper';
+import { MoodSticker, VibeSticker, WeatherSticker } from '@/components/icons/PaperStickers';
+import { PaperBackground, PaperText, PolaroidCard, StickyNote } from '@/components/paper';
 import {
   EXPIRY_OPTIONS,
   MOOD_OPTIONS,
@@ -34,7 +34,16 @@ import {
   WEATHER_CHIPS,
 } from '@/constants';
 import { useApp } from '@/context/AppContext';
-import { getContrastInkForCard, PAPER_FONTS } from '@/theme/tokens';
+import { useResponsiveLayout } from '@/theme/responsive';
+import {
+  getContrastInkForCard,
+  getScreenHorizontalPadding,
+  LAYOUT,
+  PAPER_FONTS,
+  RADIUS,
+  SPACING,
+  TOUCH,
+} from '@/theme/tokens';
 import type {
   ExpiryDuration,
   InteractiveSticker,
@@ -52,18 +61,19 @@ export default function ComposerScreen() {
     suggestedMood?: string;
   }>();
 
-  const { theme, settings, createMemo, suppressAutoLock } = useApp();
+  const { theme, settings, notificationPermission, createMemo, suppressAutoLock } = useApp();
 
   const initialKind: MemoKind =
     params.mode === 'photo' ? 'photo' : params.mode === 'checkin' ? 'checkin' : 'text';
+
+  const initialMood: MoodId =
+    MOOD_OPTIONS.find((m) => m.id === params.suggestedMood)?.id ?? 'cozy';
 
   const [kind, setKind] = useState<MemoKind>(initialKind);
   const [caption, setCaption] = useState('');
   const [mediaUri, setMediaUri] = useState<string | null>(null);
   const [cardBg, setCardBg] = useState<string>(PAPER_CARD_SWATCHES[1]);
-  const [mood, setMood] = useState<MoodId | null>(
-    (params.suggestedMood as MoodId | undefined) ?? 'cozy',
-  );
+  const [mood, setMood] = useState<MoodId | null>(initialMood);
   const [weather, setWeather] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState(params.suggestedTag ? `#${params.suggestedTag}` : '');
   const [squadVibe, setSquadVibe] = useState<SquadVibe>(settings.defaultSquadVibe);
@@ -79,7 +89,13 @@ export default function ComposerScreen() {
   const [pollOptB, setPollOptB] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
+  const layout = useResponsiveLayout();
+  const horizontalPad = getScreenHorizontalPadding(settings.paperStyle, {
+    maxWidth: layout.contentMaxWidth,
+    horizontalMargin: layout.screenMarginHorizontal,
+  });
+  const photoPreviewHeight = layout.isShortHeight ? 150 : 220;
+  const useSingleColumnVibe = layout.width < 340;
 
   // Recover Android ImagePicker result if MainActivity was destroyed while camera/cropper ran
   useEffect(() => {
@@ -88,8 +104,9 @@ export default function ComposerScreen() {
     ImagePicker.getPendingResultAsync()
       .then((pending) => {
         if (!active || !pending) return;
-        if ('canceled' in pending && !pending.canceled && pending.assets?.[0]?.uri) {
-          setMediaUri(pending.assets[0].uri);
+        const resolved = Array.isArray(pending) ? pending[0] : pending;
+        if (resolved && 'canceled' in resolved && !resolved.canceled && resolved.assets?.[0]?.uri) {
+          setMediaUri(resolved.assets[0].uri);
           setKind('photo');
         }
       })
@@ -101,9 +118,6 @@ export default function ComposerScreen() {
 
   const handleSelectKind = (nextKind: MemoKind) => {
     setKind(nextKind);
-    if (nextKind !== 'photo') {
-      setMediaUri(null);
-    }
   };
 
   const handlePickPhoto = async (fromCamera: boolean) => {
@@ -146,6 +160,10 @@ export default function ComposerScreen() {
   const handlePost = async () => {
     if (saving) return;
     const effectiveMediaUri = kind === 'photo' ? mediaUri : null;
+    if (kind === 'checkin' && !caption.trim() && !mood) {
+      Alert.alert('Pick a mood', 'Select how this moment feels or write a quick check-in note.');
+      return;
+    }
     if (!caption.trim() && !effectiveMediaUri && kind !== 'checkin') {
       Alert.alert('Empty page', 'Write a quick thought, attach a photo, or pick a mood check-in.');
       return;
@@ -179,10 +197,7 @@ export default function ComposerScreen() {
       }
 
       const finalCaption =
-        caption.trim() ||
-        (kind === 'checkin' && mood
-          ? `Checking in — feeling ${mood}.`
-          : '');
+        caption.trim() || (kind === 'checkin' && mood ? `Checking in, feeling ${mood}.` : '');
 
       await createMemo({
         kind,
@@ -216,557 +231,585 @@ export default function ComposerScreen() {
 
   const cardTextColor = getContrastInkForCard(cardBg);
 
-  return (
-    <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
-      <SafeAreaView style={styles.safe}>
-        <KeyboardAvoidingView style={styles.flex} behavior="padding">
-          {/* Top Bar */}
-          <View style={[styles.topBar, { borderBottomColor: theme.ruledLine }]}>
-            <Pressable onPress={() => router.back()} hitSlop={12}>
-              <X size={22} color={theme.primaryInk} />
-            </Pressable>
-            <Text
+  const canvasSection = (
+    <View style={styles.columnBlock}>
+      {/* Format Switcher */}
+      <View style={styles.modeRow}>
+        {(['text', 'photo', 'checkin'] as MemoKind[]).map((m) => (
+          <Pressable
+            key={m}
+            onPress={() => handleSelectKind(m)}
+            style={[
+              styles.modeTab,
+              {
+                backgroundColor: kind === m ? theme.inkAccent : theme.paperElevated,
+                borderColor: kind === m ? theme.inkAccent : theme.ruledLine,
+              },
+            ]}
+          >
+            <PaperText
+              variant="uiSemiBold"
+              centered
               style={[
-                styles.headerTitle,
-                { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
+                styles.modeTabText,
+                { color: kind === m ? '#FDFBF7' : theme.primaryInk },
               ]}
             >
-              New Page
-            </Text>
+              {m === 'text' ? 'Text Card' : m === 'photo' ? 'Photo' : 'Mood'}
+            </PaperText>
+          </Pressable>
+        ))}
+      </View>
+
+      {params.promptText ? (
+        <PaperText
+          variant="hand"
+          style={[styles.promptReminder, { color: theme.pencilSecondary }]}
+        >
+          Prompt: &ldquo;{params.promptText}&rdquo;
+        </PaperText>
+      ) : null}
+
+      {/* Live Canvas Preview */}
+      {kind === 'photo' ? (
+        <PolaroidCard
+          theme={theme}
+          tapeColor={theme.washiYellow}
+          moodId={mood}
+          rotateDeg={-0.5}
+        >
+          {mediaUri ? (
+            <View style={styles.photoPreviewWrap}>
+              <Image
+                source={{ uri: mediaUri }}
+                style={[styles.photoPreview, { height: photoPreviewHeight }]}
+              />
+              <Pressable
+                onPress={() => setMediaUri(null)}
+                accessibilityLabel="Remove photo"
+                hitSlop={8}
+                style={styles.removePhotoBtn}
+              >
+                <X size={14} color="#FDFBF7" />
+              </Pressable>
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.photoEmpty,
+                {
+                  height: layout.isShortHeight ? 130 : 170,
+                  backgroundColor: theme.paperElevated,
+                  borderColor: theme.ruledLine,
+                },
+              ]}
+            >
+              <PaperText
+                variant="hand"
+                centered
+                style={[styles.photoEmptyText, { color: theme.pencilSecondary }]}
+              >
+                Snap a messy moment or pick from gallery
+              </PaperText>
+            </View>
+          )}
+          <View style={styles.photoActions}>
             <Pressable
-              disabled={saving}
-              onPress={handlePost}
-              accessibilityState={{ disabled: saving }}
-              style={[
-                styles.postBtn,
-                { backgroundColor: theme.inkAccent },
-                saving && styles.postBtnDisabled,
-              ]}
+              onPress={() => handlePickPhoto(true)}
+              style={[styles.photoActionBtn, { backgroundColor: theme.washiYellow }]}
             >
-              <Send size={14} color="#FDFBF7" />
-              <Text style={[styles.postBtnText, { fontFamily: PAPER_FONTS.uiBold }]}>
-                {saving ? 'Saving...' : isCapsule ? 'Seal' : 'Post'}
-              </Text>
+              <Camera size={16} color={theme.primaryInk} />
+              <PaperText
+                variant="uiSemiBold"
+                style={[styles.photoActionLabel, { color: theme.primaryInk }]}
+              >
+                Camera
+              </PaperText>
+            </Pressable>
+            <Pressable
+              onPress={() => handlePickPhoto(false)}
+              style={[styles.photoActionBtn, { backgroundColor: theme.washiSky }]}
+            >
+              <ImageIcon size={16} color={theme.primaryInk} />
+              <PaperText
+                variant="uiSemiBold"
+                style={[styles.photoActionLabel, { color: theme.primaryInk }]}
+              >
+                Gallery
+              </PaperText>
             </Pressable>
           </View>
+          <TextInput
+            value={caption}
+            onChangeText={setCaption}
+            multiline
+            textAlignVertical="top"
+            placeholder="Write a quick caption underneath..."
+            placeholderTextColor={theme.pencilSecondary}
+            style={[
+              styles.captionInput,
+              { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
+            ]}
+          />
+        </PolaroidCard>
+      ) : (
+        <StickyNote
+          backgroundColor={cardBg}
+          tapeColor={theme.washiBlush}
+          showTape
+          rotateDeg={-0.4}
+          style={styles.textCanvas}
+        >
+          <TextInput
+            value={caption}
+            onChangeText={setCaption}
+            multiline
+            textAlignVertical="top"
+            placeholder={
+              kind === 'checkin'
+                ? 'Optional 1-line note about how today feels...'
+                : "What's on your mind right now? Zero judgment here..."
+            }
+            placeholderTextColor={`${cardTextColor}88`}
+            style={[
+              styles.cardTextInput,
+              { color: cardTextColor, fontFamily: PAPER_FONTS.bodyHand },
+            ]}
+          />
+        </StickyNote>
+      )}
 
-          <ScrollView
-            contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
-            keyboardShouldPersistTaps="handled"
-          >
-            {/* Format Switcher */}
-            <View style={styles.modeRow}>
-              {(['text', 'photo', 'checkin'] as MemoKind[]).map((m) => (
-                <Pressable
-                  key={m}
-                  onPress={() => handleSelectKind(m)}
-                  style={[
-                    styles.modeTab,
-                    {
-                      backgroundColor: kind === m ? theme.inkAccent : theme.paperElevated,
-                      borderColor: theme.ruledLine,
-                    },
-                  ]}
+      {/* Paper Color Swatches for Text/Check-In */}
+      {kind !== 'photo' ? (
+        <View style={styles.swatchRow}>
+          {PAPER_CARD_SWATCHES.map((hex) => (
+            <Pressable
+              key={hex}
+              onPress={() => setCardBg(hex)}
+              accessibilityLabel={`Select card color ${hex}`}
+              style={[
+                styles.swatch,
+                {
+                  backgroundColor: hex,
+                  borderColor: cardBg === hex ? theme.inkAccent : theme.ruledLine,
+                },
+              ]}
+            />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const controlsSection = (
+    <View style={styles.columnBlock}>
+      {/* Mood Selector */}
+      <PaperText variant="uiBold" style={[styles.label, { color: theme.pencilSecondary }]}>
+        HOW DOES THIS MOMENT FEEL?
+      </PaperText>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.horizontalPills}
+      >
+        {MOOD_OPTIONS.map((m) => {
+          const active = mood === m.id;
+          return (
+            <Pressable
+              key={m.id}
+              onPress={() => setMood(active ? null : m.id)}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: active ? theme.washiYellow : theme.paperElevated,
+                  borderColor: active ? theme.inkAccent : theme.ruledLine,
+                },
+              ]}
+            >
+              <MoodSticker moodId={m.id} size={17} inkColor={theme.primaryInk} />
+              <PaperText
+                variant="uiSemiBold"
+                style={[styles.chipText, { color: theme.primaryInk }]}
+              >
+                {m.label}
+              </PaperText>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Squad Vibe Selector */}
+      <PaperText variant="uiBold" style={[styles.label, { color: theme.pencilSecondary }]}>
+        CHOOSE YOUR SQUAD VIBE FOR THIS PAGE
+      </PaperText>
+      <View style={styles.vibeGrid}>
+        {SQUAD_VIBES.map((v) => {
+          const active = squadVibe === v.id;
+          return (
+            <Pressable
+              key={v.id}
+              onPress={() => setSquadVibe(v.id)}
+              style={[
+                styles.vibeCard,
+                useSingleColumnVibe && styles.vibeCardFull,
+                {
+                  backgroundColor: active ? theme.washiYellow : theme.paperElevated,
+                  borderColor: active ? theme.inkAccent : theme.ruledLine,
+                },
+              ]}
+            >
+              <View style={styles.vibeTitleRow}>
+                <VibeSticker vibeId={v.id} size={17} inkColor={theme.primaryInk} />
+                <PaperText
+                  variant="uiBold"
+                  numberOfLines={1}
+                  style={[styles.vibeTitle, { color: theme.primaryInk }]}
                 >
-                  <Text
-                    style={[
-                      styles.modeTabText,
-                      {
-                        color: kind === m ? '#FDFBF7' : theme.primaryInk,
-                        fontFamily: PAPER_FONTS.uiSemiBold,
-                      },
-                    ]}
-                  >
-                    {m === 'text' ? 'Text Card' : m === 'photo' ? 'Photo' : 'Mood Check-In'}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            {params.promptText ? (
-              <Text
-                style={[
-                  styles.promptReminder,
-                  { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.bodyHand },
-                ]}
-              >
-                Prompt: &ldquo;{params.promptText}&rdquo;
-              </Text>
-            ) : null}
-
-            {/* Live Canvas Preview */}
-            {kind === 'photo' ? (
-              <PolaroidCard
-                theme={theme}
-                tapeColor={theme.washiYellow}
-                moodEmoji={MOOD_OPTIONS.find((m) => m.id === mood)?.emoji}
-                rotateDeg={-0.5}
-              >
-                {mediaUri ? (
-                  <Image source={{ uri: mediaUri }} style={styles.photoPreview} />
-                ) : (
-                  <View
-                    style={[
-                      styles.photoEmpty,
-                      { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.photoEmptyText,
-                        { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.bodyHand },
-                      ]}
-                    >
-                      Snap a messy moment or pick from gallery
-                    </Text>
-                  </View>
-                )}
-                <View style={styles.photoActions}>
-                  <Pressable
-                    onPress={() => handlePickPhoto(true)}
-                    style={[styles.photoActionBtn, { backgroundColor: theme.washiYellow }]}
-                  >
-                    <Camera size={16} color={theme.primaryInk} />
-                    <Text
-                      style={[
-                        styles.photoActionLabel,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                      ]}
-                    >
-                      Camera
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handlePickPhoto(false)}
-                    style={[styles.photoActionBtn, { backgroundColor: theme.washiSky }]}
-                  >
-                    <ImageIcon size={16} color={theme.primaryInk} />
-                    <Text
-                      style={[
-                        styles.photoActionLabel,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                      ]}
-                    >
-                      Gallery
-                    </Text>
-                  </Pressable>
-                </View>
-                <TextInput
-                  value={caption}
-                  onChangeText={setCaption}
-                  multiline
-                  textAlignVertical="top"
-                  placeholder="Write a quick caption underneath..."
-                  placeholderTextColor={theme.pencilSecondary}
-                  style={[
-                    styles.captionInput,
-                    { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                  ]}
-                />
-              </PolaroidCard>
-            ) : (
-              <StickyNote
-                backgroundColor={cardBg}
-                tapeColor={theme.washiBlush}
-                showTape
-                rotateDeg={-0.4}
-                style={styles.textCanvas}
-              >
-                <TextInput
-                  value={caption}
-                  onChangeText={setCaption}
-                  multiline
-                  textAlignVertical="top"
-                  placeholder={
-                    kind === 'checkin'
-                      ? 'Optional 1-line note about how today feels...'
-                      : "What's on your mind right now? Zero judgment here..."
-                  }
-                  placeholderTextColor={`${cardTextColor}88`}
-                  style={[
-                    styles.cardTextInput,
-                    { color: cardTextColor, fontFamily: PAPER_FONTS.bodyHand },
-                  ]}
-                />
-              </StickyNote>
-            )}
-
-            {/* Paper Color Swatches for Text/Check-In */}
-            {kind !== 'photo' ? (
-              <View style={styles.swatchRow}>
-                {PAPER_CARD_SWATCHES.map((hex) => (
-                  <Pressable
-                    key={hex}
-                    onPress={() => setCardBg(hex)}
-                    style={[
-                      styles.swatch,
-                      {
-                        backgroundColor: hex,
-                        borderColor: cardBg === hex ? theme.inkAccent : theme.ruledLine,
-                      },
-                    ]}
-                  />
-                ))}
+                  {v.label}
+                </PaperText>
               </View>
-            ) : null}
+              <PaperText
+                variant="uiRegular"
+                style={[styles.vibeSub, { color: theme.pencilSecondary }]}
+                numberOfLines={2}
+              >
+                {v.subtitle}
+              </PaperText>
+            </Pressable>
+          );
+        })}
+      </View>
 
-            {/* Mood Selector */}
-            <Text
+      {/* Tags & Weather */}
+      <PaperText variant="uiBold" style={[styles.label, { color: theme.pencilSecondary }]}>
+        TAGS &amp; WEATHER STAMP
+      </PaperText>
+      <TextInput
+        value={tagInput}
+        onChangeText={setTagInput}
+        placeholder="#coffee #latenight #smallwins"
+        placeholderTextColor={theme.pencilSecondary}
+        style={[
+          styles.tagField,
+          {
+            color: theme.primaryInk,
+            backgroundColor: theme.paperElevated,
+            borderColor: theme.ruledLine,
+            fontFamily: PAPER_FONTS.uiRegular,
+          },
+        ]}
+      />
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.horizontalPills}
+      >
+        {WEATHER_CHIPS.map((w) => {
+          const active = weather === w.id;
+          return (
+            <Pressable
+              key={w.id}
+              onPress={() => setWeather(active ? null : w.id)}
               style={[
-                styles.label,
-                { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiBold },
+                styles.chip,
+                {
+                  backgroundColor: active ? theme.washiSky : theme.paperElevated,
+                  borderColor: active ? theme.inkAccent : theme.ruledLine,
+                },
               ]}
             >
-              HOW DOES THIS MOMENT FEEL?
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.horizontalPills}
-            >
-              {MOOD_OPTIONS.map((m) => {
-                const active = mood === m.id;
-                return (
-                  <Pressable
-                    key={m.id}
-                    onPress={() => setMood(active ? null : m.id)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: active ? theme.washiYellow : theme.paperElevated,
-                        borderColor: active ? theme.inkAccent : theme.ruledLine,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                      ]}
-                    >
-                      {m.emoji} {m.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+              <WeatherSticker weatherId={w.id} size={17} inkColor={theme.primaryInk} />
+              <PaperText
+                variant="uiRegular"
+                style={[styles.chipText, { color: theme.primaryInk }]}
+              >
+                {w.label}
+              </PaperText>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
-            {/* Squad Vibe Selector */}
-            <Text
-              style={[
-                styles.label,
-                { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiBold },
-              ]}
+      {/* Optional Bot Poll Sticker */}
+      <View
+        style={[
+          styles.toggleBox,
+          { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+        ]}
+      >
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleLabelRow}>
+            <BarChart3 size={16} color={theme.inkAccent} />
+            <PaperText
+              variant="uiSemiBold"
+              style={[styles.toggleTitle, { color: theme.primaryInk }]}
             >
-              CHOOSE YOUR SQUAD VIBE FOR THIS PAGE
-            </Text>
-            <View style={styles.vibeGrid}>
-              {SQUAD_VIBES.map((v) => {
-                const active = squadVibe === v.id;
-                return (
-                  <Pressable
-                    key={v.id}
-                    onPress={() => setSquadVibe(v.id)}
-                    style={[
-                      styles.vibeCard,
-                      {
-                        backgroundColor: active ? theme.washiYellow : theme.paperElevated,
-                        borderColor: active ? theme.inkAccent : theme.ruledLine,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.vibeTitle,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                      ]}
-                    >
-                      {v.emoji} {v.label}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.vibeSub,
-                        { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                      ]}
-                      numberOfLines={2}
-                    >
-                      {v.subtitle}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {/* Tags & Weather */}
-            <Text
-              style={[
-                styles.label,
-                { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiBold },
-              ]}
-            >
-              TAGS & WEATHER STAMP
-            </Text>
+              Add Bot Poll Sticker
+            </PaperText>
+          </View>
+          <Switch
+            value={includePoll}
+            onValueChange={setIncludePoll}
+            trackColor={{ false: theme.ruledLine, true: theme.inkAccent }}
+            thumbColor="#FDFBF7"
+          />
+        </View>
+        {includePoll ? (
+          <View style={styles.pollInputs}>
             <TextInput
-              value={tagInput}
-              onChangeText={setTagInput}
-              placeholder="#coffee #latenight #smallwins"
+              value={pollQuestion}
+              onChangeText={setPollQuestion}
+              placeholder="Ask your squad (e.g., Iced matcha or nap?)"
               placeholderTextColor={theme.pencilSecondary}
               style={[
                 styles.tagField,
                 {
                   color: theme.primaryInk,
-                  backgroundColor: theme.paperElevated,
+                  backgroundColor: theme.paperCanvas,
                   borderColor: theme.ruledLine,
                   fontFamily: PAPER_FONTS.uiRegular,
                 },
               ]}
             />
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.horizontalPills}
-            >
-              {WEATHER_CHIPS.map((w) => {
-                const active = weather === w.id;
-                return (
-                  <Pressable
-                    key={w.id}
-                    onPress={() => setWeather(active ? null : w.id)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: active ? theme.washiSky : theme.paperElevated,
-                        borderColor: active ? theme.inkAccent : theme.ruledLine,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiRegular },
-                      ]}
-                    >
-                      {w.emoji} {w.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-
-            {/* Optional Bot Poll Sticker */}
-            <View
-              style={[
-                styles.toggleBox,
-                { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
-              ]}
-            >
-              <View style={styles.toggleRow}>
-                <View style={styles.toggleLabelRow}>
-                  <BarChart3 size={16} color={theme.inkAccent} />
-                  <Text
-                    style={[
-                      styles.toggleTitle,
-                      { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                    ]}
-                  >
-                    Add Bot Poll Sticker
-                  </Text>
-                </View>
-                <Switch
-                  value={includePoll}
-                  onValueChange={setIncludePoll}
-                  trackColor={{ false: theme.ruledLine, true: theme.inkAccent }}
-                  thumbColor="#FDFBF7"
-                />
-              </View>
-              {includePoll ? (
-                <View style={styles.pollInputs}>
-                  <TextInput
-                    value={pollQuestion}
-                    onChangeText={setPollQuestion}
-                    placeholder="Ask your squad (e.g., Iced matcha or nap?)"
-                    placeholderTextColor={theme.pencilSecondary}
-                    style={[
-                      styles.tagField,
-                      {
-                        color: theme.primaryInk,
-                        backgroundColor: theme.paperCanvas,
-                        borderColor: theme.ruledLine,
-                        fontFamily: PAPER_FONTS.uiRegular,
-                      },
-                    ]}
-                  />
-                  <View style={styles.pollOptsRow}>
-                    <TextInput
-                      value={pollOptA}
-                      onChangeText={setPollOptA}
-                      placeholder="Option A"
-                      placeholderTextColor={theme.pencilSecondary}
-                      style={[
-                        styles.tagField,
-                        styles.flex,
-                        {
-                          color: theme.primaryInk,
-                          backgroundColor: theme.paperCanvas,
-                          borderColor: theme.ruledLine,
-                          fontFamily: PAPER_FONTS.uiRegular,
-                        },
-                      ]}
-                    />
-                    <TextInput
-                      value={pollOptB}
-                      onChangeText={setPollOptB}
-                      placeholder="Option B"
-                      placeholderTextColor={theme.pencilSecondary}
-                      style={[
-                        styles.tagField,
-                        styles.flex,
-                        {
-                          color: theme.primaryInk,
-                          backgroundColor: theme.paperCanvas,
-                          borderColor: theme.ruledLine,
-                          fontFamily: PAPER_FONTS.uiRegular,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
-              ) : null}
+            <View style={styles.pollOptsRow}>
+              <TextInput
+                value={pollOptA}
+                onChangeText={setPollOptA}
+                placeholder="Option A"
+                placeholderTextColor={theme.pencilSecondary}
+                style={[
+                  styles.tagField,
+                  styles.flex,
+                  {
+                    color: theme.primaryInk,
+                    backgroundColor: theme.paperCanvas,
+                    borderColor: theme.ruledLine,
+                    fontFamily: PAPER_FONTS.uiRegular,
+                  },
+                ]}
+              />
+              <TextInput
+                value={pollOptB}
+                onChangeText={setPollOptB}
+                placeholder="Option B"
+                placeholderTextColor={theme.pencilSecondary}
+                style={[
+                  styles.tagField,
+                  styles.flex,
+                  {
+                    color: theme.primaryInk,
+                    backgroundColor: theme.paperCanvas,
+                    borderColor: theme.ruledLine,
+                    fontFamily: PAPER_FONTS.uiRegular,
+                  },
+                ]}
+              />
             </View>
+          </View>
+        ) : null}
+      </View>
 
-            {/* Expiry, Release/Burn Mode & Time Capsule */}
-            <Text
+      {/* Expiry, Release/Burn Mode & Time Capsule */}
+      <PaperText variant="uiBold" style={[styles.label, { color: theme.pencilSecondary }]}>
+        RING DURATION &amp; PRIVACY MODE
+      </PaperText>
+      {isCapsule ? (
+        <PaperText
+          variant="uiRegular"
+          style={[styles.capsuleDurationHint, { color: theme.pencilSecondary }]}
+        >
+          Sealed immediately and stays locked until its unlock date arrives.
+        </PaperText>
+      ) : (
+        <View style={styles.modeRow}>
+          {EXPIRY_OPTIONS.map((opt) => (
+            <Pressable
+              key={opt.id}
+              onPress={() => setExpiry(opt.id)}
               style={[
-                styles.label,
-                { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiBold },
+                styles.modeTab,
+                {
+                  backgroundColor:
+                    expiry === opt.id ? theme.washiYellow : theme.paperElevated,
+                  borderColor: expiry === opt.id ? theme.inkAccent : theme.ruledLine,
+                },
               ]}
             >
-              RING DURATION & PRIVACY MODE
-            </Text>
+              <PaperText
+                variant="uiSemiBold"
+                centered
+                style={[styles.modeTabText, { color: theme.primaryInk }]}
+              >
+                {opt.label}
+              </PaperText>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      <View
+        style={[
+          styles.toggleBox,
+          { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+        ]}
+      >
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleLabelRow}>
+            <Flame size={16} color={theme.burnEmber} />
+            <View style={styles.toggleTextCol}>
+              <PaperText
+                variant="uiSemiBold"
+                style={[styles.toggleTitle, { color: theme.primaryInk }]}
+              >
+                Release / Burn Mode
+              </PaperText>
+              <PaperText
+                variant="uiRegular"
+                style={[styles.toggleSub, { color: theme.pencilSecondary }]}
+              >
+                Shreds permanently after expiry, never saved to archive.
+              </PaperText>
+            </View>
+          </View>
+          <Switch
+            value={isBurnMode}
+            onValueChange={(v) => {
+              setIsBurnMode(v);
+              if (v) setIsCapsule(false);
+            }}
+            trackColor={{ false: theme.ruledLine, true: theme.burnEmber }}
+            thumbColor="#FDFBF7"
+          />
+        </View>
+
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleLabelRow}>
+            <Hourglass size={16} color={theme.inkAccent} />
+            <View style={styles.toggleTextCol}>
+              <PaperText
+                variant="uiSemiBold"
+                style={[styles.toggleTitle, { color: theme.primaryInk }]}
+              >
+                Seal as Time Capsule
+              </PaperText>
+              <PaperText
+                variant="uiRegular"
+                style={[styles.toggleSub, { color: theme.pencilSecondary }]}
+              >
+                Locks this page for Future You ({capsuleDays} days)
+              </PaperText>
+            </View>
+          </View>
+          <Switch
+            value={isCapsule}
+            onValueChange={(v) => {
+              setIsCapsule(v);
+              if (v) setIsBurnMode(false);
+            }}
+            trackColor={{ false: theme.ruledLine, true: theme.inkAccent }}
+            thumbColor="#FDFBF7"
+          />
+        </View>
+
+        {isCapsule ? (
+          <>
             <View style={styles.modeRow}>
-              {EXPIRY_OPTIONS.map((opt) => (
+              {[7, 30, 180, 365].map((d) => (
                 <Pressable
-                  key={opt.id}
-                  onPress={() => setExpiry(opt.id)}
+                  key={d}
+                  onPress={() => setCapsuleDays(d)}
                   style={[
                     styles.modeTab,
                     {
-                      backgroundColor: expiry === opt.id ? theme.washiYellow : theme.paperElevated,
-                      borderColor: expiry === opt.id ? theme.inkAccent : theme.ruledLine,
+                      backgroundColor:
+                        capsuleDays === d ? theme.washiYellow : theme.paperCanvas,
+                      borderColor: capsuleDays === d ? theme.inkAccent : theme.ruledLine,
                     },
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.modeTabText,
-                      { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                    ]}
+                  <PaperText
+                    variant="uiSemiBold"
+                    centered
+                    style={[styles.modeTabText, { color: theme.primaryInk }]}
                   >
-                    {opt.label}
-                  </Text>
+                    {d === 365 ? '1 year' : d === 180 ? '6 mos' : `${d}d`}
+                  </PaperText>
                 </Pressable>
               ))}
             </View>
-
-            <View
-              style={[
-                styles.toggleBox,
-                { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
-              ]}
+            <PaperText
+              variant="uiRegular"
+              style={[styles.toggleSub, { color: theme.pencilSecondary }]}
             >
-              <View style={styles.toggleRow}>
-                <View style={styles.toggleLabelRow}>
-                  <Flame size={16} color={theme.burnEmber} />
-                  <View>
-                    <Text
-                      style={[
-                        styles.toggleTitle,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                      ]}
-                    >
-                      Release / Burn Mode
-                    </Text>
-                    <Text
-                      style={[
-                        styles.toggleSub,
-                        { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                      ]}
-                    >
-                      Shreds permanently after expiry — never saved to archive
-                    </Text>
-                  </View>
-                </View>
-                <Switch
-                  value={isBurnMode}
-                  onValueChange={(v) => {
-                    setIsBurnMode(v);
-                    if (v) setIsCapsule(false);
-                  }}
-                  trackColor={{ false: theme.ruledLine, true: theme.burnEmber }}
-                  thumbColor="#FDFBF7"
-                />
-              </View>
+              {!settings.capsuleAlertsEnabled
+                ? 'Unlocks quietly in Vault. Turn on alerts anytime in Vault.'
+                : notificationPermission === 'denied'
+                  ? 'Unlocks quietly in Vault (device notifications are off).'
+                  : 'A local alert on this phone will let you know when it unlocks.'}
+            </PaperText>
+          </>
+        ) : null}
+      </View>
+    </View>
+  );
 
-              <View style={styles.toggleRow}>
-                <View style={styles.toggleLabelRow}>
-                  <Hourglass size={16} color={theme.inkAccent} />
-                  <View>
-                    <Text
-                      style={[
-                        styles.toggleTitle,
-                        { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                      ]}
-                    >
-                      Seal as Time Capsule
-                    </Text>
-                    <Text
-                      style={[
-                        styles.toggleSub,
-                        { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                      ]}
-                    >
-                      Locks this page for Future You ({capsuleDays} days)
-                    </Text>
-                  </View>
-                </View>
-                <Switch
-                  value={isCapsule}
-                  onValueChange={(v) => {
-                    setIsCapsule(v);
-                    if (v) setIsBurnMode(false);
-                  }}
-                  trackColor={{ false: theme.ruledLine, true: theme.inkAccent }}
-                  thumbColor="#FDFBF7"
-                />
-              </View>
+  return (
+    <PaperBackground
+      theme={theme}
+      paperStyle={settings.paperStyle}
+      canvasMaxWidth={layout.contentMaxWidth}
+    >
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
+          {/* Top Bar */}
+          <View style={[styles.topBar, { borderBottomColor: theme.ruledLine }]}>
+            <View style={[styles.topBarInner, { maxWidth: layout.contentMaxWidth }]}>
+              <Pressable
+                onPress={() => router.back()}
+                accessibilityLabel="Close composer"
+                style={styles.closeBtn}
+              >
+                <X size={22} color={theme.primaryInk} />
+              </Pressable>
+              <PaperText
+                variant="display"
+                centered
+                style={[styles.headerTitle, { color: theme.primaryInk }]}
+              >
+                New Page
+              </PaperText>
+              <Pressable
+                disabled={saving}
+                onPress={handlePost}
+                accessibilityState={{ disabled: saving }}
+                style={[
+                  styles.postBtn,
+                  { backgroundColor: theme.inkAccent },
+                  saving && styles.postBtnDisabled,
+                ]}
+              >
+                <Send size={14} color="#FDFBF7" />
+                <PaperText variant="uiBold" style={styles.postBtnText}>
+                  {saving ? 'Saving...' : isCapsule ? 'Seal' : 'Post'}
+                </PaperText>
+              </Pressable>
+            </View>
+          </View>
 
-              {isCapsule ? (
-                <View style={styles.modeRow}>
-                  {[7, 30, 180, 365].map((d) => (
-                    <Pressable
-                      key={d}
-                      onPress={() => setCapsuleDays(d)}
-                      style={[
-                        styles.modeTab,
-                        {
-                          backgroundColor:
-                            capsuleDays === d ? theme.washiYellow : theme.paperCanvas,
-                          borderColor: theme.ruledLine,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.modeTabText,
-                          { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                        ]}
-                      >
-                        {d === 365 ? '1 year' : d === 180 ? '6 mos' : `${d}d`}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
+          <ScrollView
+            contentContainerStyle={[styles.scroll, horizontalPad]}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View
+              testID={layout.useSplitSpread ? 'composer-split-spread' : undefined}
+              style={layout.useSplitSpread ? styles.splitSpreadRow : styles.stackedSpreadCol}
+            >
+              <View style={layout.useSplitSpread ? styles.splitLeftCol : styles.fullCol}>
+                {canvasSection}
+              </View>
+              <View style={layout.useSplitSpread ? styles.splitRightCol : styles.fullCol}>
+                {controlsSection}
+              </View>
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -783,23 +826,58 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   topBar: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+    borderBottomWidth: 1,
+  },
+  topBarInner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  columnBlock: {
+    gap: SPACING.md,
+  },
+  stackedSpreadCol: {
+    width: '100%',
+    gap: SPACING.md,
+  },
+  fullCol: {
+    width: '100%',
+  },
+  splitSpreadRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: SPACING.lg,
+  },
+  splitLeftCol: {
+    flex: 1,
+    maxWidth: 440,
+  },
+  splitRightCol: {
+    flex: 1,
+  },
+  closeBtn: {
+    width: TOUCH.minTarget,
+    height: TOUCH.minTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   headerTitle: {
     fontSize: 28,
+    flex: 1,
+    textAlign: 'center',
   },
   postBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: TOUCH.minTarget,
     gap: 5,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 18,
+    paddingHorizontal: SPACING.md,
+    borderRadius: RADIUS.pill,
   },
   postBtnDisabled: {
     opacity: 0.55,
@@ -809,22 +887,22 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   scroll: {
-    paddingLeft: 44,
-    paddingRight: 20,
-    paddingTop: 14,
-    paddingBottom: 42,
-    gap: 14,
+    paddingTop: SPACING.md,
+    paddingBottom: LAYOUT.screenBottomPadding,
+    gap: SPACING.md,
   },
   modeRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: SPACING.xs,
   },
   modeTab: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 12,
+    minHeight: TOUCH.minTarget,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xs,
   },
   modeTabText: {
     fontSize: 12,
@@ -832,20 +910,38 @@ const styles = StyleSheet.create({
   promptReminder: {
     fontSize: 16,
   },
+  photoPreviewWrap: {
+    position: 'relative',
+  },
   photoPreview: {
     width: '100%',
     height: 220,
-    borderRadius: 4,
+    borderRadius: RADIUS.xs,
     resizeMode: 'cover',
+  },
+  removePhotoBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(28,27,25,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  capsuleDurationHint: {
+    fontSize: 12,
+    lineHeight: 17,
   },
   photoEmpty: {
     height: 170,
-    borderRadius: 6,
+    borderRadius: RADIUS.xs,
     borderWidth: 1,
     borderStyle: 'dashed',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 16,
+    padding: SPACING.md,
   },
   photoEmptyText: {
     fontSize: 17,
@@ -853,23 +949,23 @@ const styles = StyleSheet.create({
   },
   photoActions: {
     flexDirection: 'row',
-    gap: 10,
-    marginTop: 10,
+    gap: SPACING.sm,
+    marginTop: SPACING.sm,
   },
   photoActionBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: TOUCH.minTarget,
     gap: 6,
-    paddingVertical: 9,
-    borderRadius: 10,
+    borderRadius: RADIUS.sm,
   },
   photoActionLabel: {
     fontSize: 13,
   },
   captionInput: {
-    marginTop: 10,
+    marginTop: SPACING.sm,
     fontSize: 19,
     minHeight: 52,
   },
@@ -882,31 +978,34 @@ const styles = StyleSheet.create({
     lineHeight: 30,
     textAlign: 'center',
     minHeight: 140,
-    paddingTop: 14,
+    paddingTop: SPACING.sm,
   },
   swatchRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: SPACING.sm,
     justifyContent: 'center',
   },
   swatch: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     borderWidth: 2,
   },
   label: {
     fontSize: 11,
     letterSpacing: 0.6,
-    marginTop: 4,
+    marginTop: SPACING.xxs,
   },
   horizontalPills: {
-    gap: 8,
+    gap: SPACING.xs,
   },
   chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: TOUCH.chipMinHeight,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
   },
   chipText: {
@@ -915,16 +1014,27 @@ const styles = StyleSheet.create({
   vibeGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: SPACING.xs,
   },
   vibeCard: {
-    width: '48%',
-    padding: 10,
-    borderRadius: 12,
+    flexBasis: '48%',
+    flexGrow: 1,
+    padding: SPACING.sm,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
-    gap: 3,
+    gap: 4,
+  },
+  vibeCardFull: {
+    flexBasis: '100%',
+    width: '100%',
+  },
+  vibeTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   vibeTitle: {
+    flex: 1,
     fontSize: 13,
   },
   vibeSub: {
@@ -932,28 +1042,32 @@ const styles = StyleSheet.create({
     lineHeight: 15,
   },
   tagField: {
+    minHeight: TOUCH.minTarget,
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: RADIUS.sm,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs,
     fontSize: 13,
   },
   toggleBox: {
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
-    padding: 12,
-    gap: 12,
+    padding: SPACING.md,
+    gap: SPACING.sm,
   },
   toggleRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 10,
+    gap: SPACING.sm,
   },
   toggleLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: SPACING.sm,
+    flex: 1,
+  },
+  toggleTextCol: {
     flex: 1,
   },
   toggleTitle: {
@@ -961,12 +1075,13 @@ const styles = StyleSheet.create({
   },
   toggleSub: {
     fontSize: 11,
+    lineHeight: 16,
   },
   pollInputs: {
-    gap: 8,
+    gap: SPACING.xs,
   },
   pollOptsRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: SPACING.xs,
   },
 });

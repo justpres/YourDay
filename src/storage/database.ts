@@ -1,8 +1,11 @@
 import { openDatabaseSync, type SQLiteDatabase } from 'expo-sqlite';
-import { DEFAULT_APP_SETTINGS, DEFAULT_SQUAD_BOTS } from '@/constants';
+import { DEFAULT_APP_SETTINGS, DEFAULT_DIARY_BOOK, DEFAULT_SQUAD_BOTS } from '@/constants';
 import type {
   AppSettings,
+  BackupArchivePayload,
   BotReaction,
+  DiaryBook,
+  DiaryEntry,
   HighlightCollection,
   IPatternMemoSource,
   MemoRecord,
@@ -11,7 +14,7 @@ import type {
   SquadBot,
   TimeOfDayBucket,
 } from '@/types';
-import { deleteLocalMediaFile } from './paths';
+import { clearAllLocalMediaDirs, deleteLocalMediaFile } from './paths';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS memos (
@@ -92,6 +95,9 @@ CREATE TABLE IF NOT EXISTS reaction_history (
   used_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_reaction_history_bot_used ON reaction_history (bot_id, used_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reaction_history_used ON reaction_history (used_at DESC);
+
 CREATE TABLE IF NOT EXISTS highlights (
   id TEXT PRIMARY KEY NOT NULL,
   title TEXT NOT NULL,
@@ -105,6 +111,36 @@ CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY NOT NULL,
   value_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS diary_books (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  cover_color TEXT NOT NULL DEFAULT '#C96B4B',
+  cover_icon TEXT NOT NULL DEFAULT 'book',
+  paper_style TEXT NOT NULL DEFAULT 'classic_ruled',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS diary_entries (
+  id TEXT PRIMARY KEY NOT NULL,
+  book_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  mood TEXT,
+  weather_label TEXT,
+  media_uris_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  is_pinned INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_diary_entries_book_created ON diary_entries (book_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_diary_entries_created ON diary_entries (created_at DESC);
 `;
 
 interface MemoRow {
@@ -180,6 +216,33 @@ interface HighlightRow {
   cover_memo_id: string | null;
   created_at: number;
   memo_ids_json: string;
+}
+
+interface DiaryBookRow {
+  id: string;
+  title: string;
+  description: string;
+  cover_color: string;
+  cover_icon: DiaryBook['coverIcon'];
+  paper_style: DiaryBook['paperStyle'];
+  is_default: number;
+  created_at: number;
+  updated_at: number;
+  sort_order: number;
+}
+
+interface DiaryEntryRow {
+  id: string;
+  book_id: string;
+  title: string;
+  body: string;
+  created_at: number;
+  updated_at: number;
+  mood: DiaryEntry['mood'];
+  weather_label: string | null;
+  media_uris_json: string;
+  tags_json: string;
+  is_pinned: number;
 }
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -273,6 +336,49 @@ function rowToHighlight(row: HighlightRow): HighlightCollection {
   };
 }
 
+function rowToDiaryBook(row: DiaryBookRow): DiaryBook {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    coverColor: row.cover_color,
+    coverIcon: row.cover_icon,
+    paperStyle: row.paper_style,
+    isDefault: row.is_default === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    sortOrder: row.sort_order,
+  };
+}
+
+function rowToDiaryEntry(row: DiaryEntryRow): DiaryEntry {
+  return {
+    id: row.id,
+    bookId: row.book_id,
+    title: row.title,
+    body: row.body,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    mood: row.mood,
+    weatherLabel: row.weather_label,
+    mediaUris: safeJsonParse<string[]>(row.media_uris_json, []),
+    tags: safeJsonParse<string[]>(row.tags_json, []),
+    isPinned: row.is_pinned === 1,
+  };
+}
+
+export function matchesDiarySearch(entry: DiaryEntry, rawQuery: string): boolean {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+  const tagQuery = trimmed.replace(/^#+/, '');
+  return (
+    entry.title.toLowerCase().includes(trimmed) ||
+    entry.body.toLowerCase().includes(trimmed) ||
+    (entry.mood ?? '').toLowerCase().includes(trimmed) ||
+    (tagQuery.length > 0 && entry.tags.some((t) => t.toLowerCase().includes(tagQuery)))
+  );
+}
+
 export function getTimeBucketForTimestamp(timestampMs: number): TimeOfDayBucket {
   const hour = new Date(timestampMs).getHours();
   if (hour >= 0 && hour < 5) return 'late_night';
@@ -288,6 +394,21 @@ export function formatLocalDateKey(timestampMs: number): string {
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+export function matchesMemoSearch(memo: MemoRecord, rawQuery: string): boolean {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+  const tagQuery = trimmed.replace(/^#+/, '');
+  return (
+    memo.caption.toLowerCase().includes(trimmed) ||
+    (memo.mood ?? '').toLowerCase().includes(trimmed) ||
+    (memo.transcript ?? '').toLowerCase().includes(trimmed) ||
+    (memo.songOrActivityTag ?? '').toLowerCase().includes(trimmed) ||
+    (tagQuery.length > 0 &&
+      (memo.tags.some((t) => t.toLowerCase().includes(tagQuery)) ||
+        memo.visionTags.some((t) => t.toLowerCase().includes(tagQuery))))
+  );
 }
 
 function computeMoodInsights(memos: MemoRecord[]): MoodInsightSummary {
@@ -375,6 +496,7 @@ export interface YourDayStore extends IPatternMemoSource {
   deleteSquadBot(botId: string): void;
   insertBotReactions(reactions: BotReaction[]): void;
   getReactionsForMemo(memoId: string, nowMs?: number): BotReaction[];
+  getReactionsForMemos(memoIds: string[], nowMs?: number): BotReaction[];
   getAllReactionsForMemo(memoId: string): BotReaction[];
   getRecentTemplateIds(botId?: string, limit?: number): string[];
   recordTemplateUsage(botId: string, templateId: string, usedAt: number): void;
@@ -384,6 +506,16 @@ export interface YourDayStore extends IPatternMemoSource {
   getSettings(): AppSettings;
   saveSettings(partial: Partial<AppSettings>): AppSettings;
   getMoodInsights(year: number, monthIndex0: number, nowMs?: number): MoodInsightSummary;
+  getDiaryBooks(): DiaryBook[];
+  getDiaryBookById(id: string): DiaryBook | null;
+  saveDiaryBook(book: DiaryBook): void;
+  deleteDiaryBook(bookId: string): boolean;
+  getDiaryEntries(options?: { bookId?: string; search?: string }): DiaryEntry[];
+  getDiaryEntryById(id: string): DiaryEntry | null;
+  saveDiaryEntry(entry: DiaryEntry): void;
+  deleteDiaryEntry(entryId: string): boolean;
+  restoreFromBackup(payload: BackupArchivePayload): void;
+  eraseAllLocalData(): void;
 }
 
 export class SQLiteYourDayStore implements YourDayStore {
@@ -430,6 +562,25 @@ export class SQLiteYourDayStore implements YourDayStore {
         this.db.runSync(
           "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('settings', ?)",
           JSON.stringify(DEFAULT_APP_SETTINGS),
+        );
+      }
+      const booksSeededRow = this.db.getFirstSync<{ value_json: string }>(
+        "SELECT value_json FROM app_settings WHERE key = 'books_seeded'",
+      );
+      if (!booksSeededRow) {
+        const bookCount = this.db.getFirstSync<{ count: number }>(
+          'SELECT COUNT(*) as count FROM diary_books',
+        );
+        if (!bookCount || bookCount.count === 0) {
+          this.saveDiaryBook({
+            ...DEFAULT_DIARY_BOOK,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+        }
+        this.db.runSync(
+          "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('books_seeded', ?)",
+          JSON.stringify(true),
         );
       }
     } catch (error) {
@@ -530,14 +681,8 @@ export class SQLiteYourDayStore implements YourDayStore {
       );
     }
     if (options?.search && options.search.trim().length > 0) {
-      const q = options.search.trim().toLowerCase();
-      memos = memos.filter(
-        (m) =>
-          m.caption.toLowerCase().includes(q) ||
-          (m.transcript ?? '').toLowerCase().includes(q) ||
-          (m.songOrActivityTag ?? '').toLowerCase().includes(q) ||
-          m.tags.some((t) => t.toLowerCase().includes(q)),
-      );
+      const search = options.search;
+      memos = memos.filter((m) => matchesMemoSearch(m, search));
     }
     return memos;
   }
@@ -571,8 +716,10 @@ export class SQLiteYourDayStore implements YourDayStore {
     return this.getAllArchivedMemos({ nowMs }).filter((memo) => {
       if (memo.isBurnMode) return false;
       const d = new Date(memo.createdAt);
-      const isDifferentMonthOrYear = d.getFullYear() !== todayYear || d.getMonth() !== todayMonth;
-      return isDifferentMonthOrYear && d.getDate() === todayDay;
+      const isEarlierMonthOrYear =
+        d.getFullYear() < todayYear ||
+        (d.getFullYear() === todayYear && d.getMonth() < todayMonth);
+      return isEarlierMonthOrYear && d.getDate() === todayDay;
     });
   }
 
@@ -581,8 +728,10 @@ export class SQLiteYourDayStore implements YourDayStore {
     const rows = this.db.getAllSync<MemoRow>(
       `SELECT * FROM memos
        WHERE is_time_capsule = 1
+         AND is_burn_mode = 0
          AND capsule_unlock_at IS NOT NULL
          AND capsule_unlock_at > ?
+         AND capsule_opened_at IS NULL
          AND burned_at IS NULL
        ORDER BY capsule_unlock_at ASC`,
       nowMs,
@@ -601,6 +750,7 @@ export class SQLiteYourDayStore implements YourDayStore {
     const rows = this.db.getAllSync<MemoRow>(
       `SELECT * FROM memos
        WHERE is_time_capsule = 1
+         AND is_burn_mode = 0
          AND capsule_unlock_at IS NOT NULL
          AND capsule_unlock_at <= ?
          AND capsule_opened_at IS NULL
@@ -624,9 +774,6 @@ export class SQLiteYourDayStore implements YourDayStore {
     this.init();
     const existing = this.getMemoById(memoId);
     if (!existing) return false;
-    deleteLocalMediaFile(existing.mediaUri);
-    deleteLocalMediaFile(existing.thumbnailUri);
-    deleteLocalMediaFile(existing.audioUri);
     this.db.withTransactionSync(() => {
       this.db.runSync('DELETE FROM bot_reactions WHERE memo_id = ?', memoId);
       this.db.runSync('DELETE FROM memos WHERE id = ?', memoId);
@@ -646,6 +793,9 @@ export class SQLiteYourDayStore implements YourDayStore {
         }
       }
     });
+    deleteLocalMediaFile(existing.mediaUri);
+    deleteLocalMediaFile(existing.thumbnailUri);
+    deleteLocalMediaFile(existing.audioUri);
     return true;
   }
 
@@ -699,7 +849,10 @@ export class SQLiteYourDayStore implements YourDayStore {
 
   deleteSquadBot(botId: string): void {
     this.init();
-    this.db.runSync('DELETE FROM squad_bots WHERE id = ?', botId);
+    this.db.withTransactionSync(() => {
+      this.db.runSync('DELETE FROM squad_bots WHERE id = ?', botId);
+      this.db.runSync('DELETE FROM reaction_history WHERE bot_id = ?', botId);
+    });
   }
 
   insertBotReactions(reactions: BotReaction[]): void {
@@ -738,6 +891,27 @@ export class SQLiteYourDayStore implements YourDayStore {
       nowMs,
     );
     return rows.map(rowToReaction);
+  }
+
+  getReactionsForMemos(memoIds: string[], nowMs = Date.now()): BotReaction[] {
+    this.init();
+    const uniqueIds = Array.from(new Set(memoIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+    const CHUNK_SIZE = 400;
+    const results: BotReaction[] = [];
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.db.getAllSync<ReactionRow>(
+        `SELECT * FROM bot_reactions WHERE memo_id IN (${placeholders}) AND viewed_at <= ? ORDER BY viewed_at ASC`,
+        ...chunk,
+        nowMs,
+      );
+      for (const row of rows) {
+        results.push(rowToReaction(row));
+      }
+    }
+    return results.sort((a, b) => a.viewedAt - b.viewedAt);
   }
 
   getAllReactionsForMemo(memoId: string): BotReaction[] {
@@ -891,6 +1065,229 @@ export class SQLiteYourDayStore implements YourDayStore {
     const memos = this.getMemosInMonth(year, monthIndex0, nowMs);
     return computeMoodInsights(memos);
   }
+
+  getDiaryBooks(): DiaryBook[] {
+    this.init();
+    const rows = this.db.getAllSync<DiaryBookRow>(
+      'SELECT * FROM diary_books ORDER BY is_default DESC, sort_order ASC, created_at ASC',
+    );
+    return rows.map(rowToDiaryBook);
+  }
+
+  getDiaryBookById(id: string): DiaryBook | null {
+    this.init();
+    const row = this.db.getFirstSync<DiaryBookRow>('SELECT * FROM diary_books WHERE id = ?', id);
+    return row ? rowToDiaryBook(row) : null;
+  }
+
+  saveDiaryBook(book: DiaryBook): void {
+    this.init();
+    this.db.runSync(
+      `INSERT OR REPLACE INTO diary_books (
+        id, title, description, cover_color, cover_icon, paper_style,
+        is_default, created_at, updated_at, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      book.id,
+      book.title,
+      book.description,
+      book.coverColor,
+      book.coverIcon,
+      book.paperStyle,
+      book.isDefault ? 1 : 0,
+      book.createdAt,
+      book.updatedAt,
+      book.sortOrder,
+    );
+  }
+
+  deleteDiaryBook(bookId: string): boolean {
+    this.init();
+    const books = this.getDiaryBooks();
+    const target = books.find((b) => b.id === bookId);
+    if (!target || books.length <= 1) return false;
+    const entries = this.getDiaryEntries({ bookId });
+    const mediaToDelete = entries.flatMap((e) => e.mediaUris);
+    this.db.withTransactionSync(() => {
+      this.db.runSync('DELETE FROM diary_entries WHERE book_id = ?', bookId);
+      this.db.runSync('DELETE FROM diary_books WHERE id = ?', bookId);
+      if (target.isDefault) {
+        const nextDefault = books.find((b) => b.id !== bookId);
+        if (nextDefault) {
+          this.db.runSync('UPDATE diary_books SET is_default = 1 WHERE id = ?', nextDefault.id);
+        }
+      }
+    });
+    for (const uri of mediaToDelete) {
+      deleteLocalMediaFile(uri);
+    }
+    return true;
+  }
+
+  getDiaryEntries(options?: { bookId?: string; search?: string }): DiaryEntry[] {
+    this.init();
+    const rows = options?.bookId
+      ? this.db.getAllSync<DiaryEntryRow>(
+          'SELECT * FROM diary_entries WHERE book_id = ? ORDER BY is_pinned DESC, created_at DESC',
+          options.bookId,
+        )
+      : this.db.getAllSync<DiaryEntryRow>(
+          'SELECT * FROM diary_entries ORDER BY is_pinned DESC, created_at DESC',
+        );
+    let entries = rows.map(rowToDiaryEntry);
+    if (options?.search && options.search.trim().length > 0) {
+      const q = options.search;
+      entries = entries.filter((e) => matchesDiarySearch(e, q));
+    }
+    return entries;
+  }
+
+  getDiaryEntryById(id: string): DiaryEntry | null {
+    this.init();
+    const row = this.db.getFirstSync<DiaryEntryRow>('SELECT * FROM diary_entries WHERE id = ?', id);
+    return row ? rowToDiaryEntry(row) : null;
+  }
+
+  saveDiaryEntry(entry: DiaryEntry): void {
+    this.init();
+    this.db.withTransactionSync(() => {
+      this.db.runSync(
+        `INSERT OR REPLACE INTO diary_entries (
+          id, book_id, title, body, created_at, updated_at,
+          mood, weather_label, media_uris_json, tags_json, is_pinned
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        entry.id,
+        entry.bookId,
+        entry.title,
+        entry.body,
+        entry.createdAt,
+        entry.updatedAt,
+        entry.mood ?? null,
+        entry.weatherLabel ?? null,
+        JSON.stringify(entry.mediaUris ?? []),
+        JSON.stringify(entry.tags ?? []),
+        entry.isPinned ? 1 : 0,
+      );
+      this.db.runSync(
+        'UPDATE diary_books SET updated_at = ? WHERE id = ?',
+        entry.updatedAt,
+        entry.bookId,
+      );
+    });
+  }
+
+  deleteDiaryEntry(entryId: string): boolean {
+    this.init();
+    const existing = this.getDiaryEntryById(entryId);
+    if (!existing) return false;
+    this.db.runSync('DELETE FROM diary_entries WHERE id = ?', entryId);
+    for (const uri of existing.mediaUris) {
+      deleteLocalMediaFile(uri);
+    }
+    return true;
+  }
+
+  restoreFromBackup(payload: BackupArchivePayload): void {
+    this.init();
+    const currentSettings = this.getSettings();
+    const nowMs = Date.now();
+    const restoredBots =
+      payload.squadBots.length > 0 ? payload.squadBots : DEFAULT_SQUAD_BOTS;
+    const rawBooks =
+      payload.diaryBooks.length > 0
+        ? payload.diaryBooks
+        : [{ ...DEFAULT_DIARY_BOOK, createdAt: nowMs, updatedAt: nowMs }];
+    const hasDefaultBook = rawBooks.some((b) => b.isDefault);
+    const restoredBooks = rawBooks.map((b, idx) =>
+      !hasDefaultBook && idx === 0 ? { ...b, isDefault: true } : b,
+    );
+    const validBookIds = new Set(restoredBooks.map((b) => b.id));
+    const fallbackBookId = restoredBooks.find((b) => b.isDefault)?.id ?? restoredBooks[0].id;
+
+    // Never import lock flags from another device without a local SecureStore PIN
+    const safeRestoredSettings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...(payload.settings ?? {}),
+      pinEnabled: currentSettings.pinEnabled,
+      biometricEnabled: currentSettings.biometricEnabled,
+    };
+
+    this.db.withTransactionSync(() => {
+      this.db.runSync('DELETE FROM bot_reactions');
+      this.db.runSync('DELETE FROM reaction_history');
+      this.db.runSync('DELETE FROM memos');
+      this.db.runSync('DELETE FROM highlights');
+      this.db.runSync('DELETE FROM diary_entries');
+      this.db.runSync('DELETE FROM diary_books');
+      this.db.runSync('DELETE FROM squad_bots');
+
+      for (const bot of restoredBots) {
+        this.upsertSquadBot(bot);
+      }
+      for (const book of restoredBooks) {
+        this.saveDiaryBook(book);
+      }
+      for (const entry of payload.diaryEntries) {
+        const targetBookId = validBookIds.has(entry.bookId) ? entry.bookId : fallbackBookId;
+        this.saveDiaryEntry({ ...entry, bookId: targetBookId });
+      }
+      for (const memo of payload.memos) {
+        this.insertMemo(memo);
+      }
+      for (const reactions of Object.values(payload.reactionsByMemo ?? {})) {
+        if (Array.isArray(reactions) && reactions.length > 0) {
+          this.insertBotReactions(reactions);
+        }
+      }
+      for (const highlight of payload.highlights) {
+        this.saveHighlight(highlight);
+      }
+      this.db.runSync(
+        "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('settings', ?)",
+        JSON.stringify(safeRestoredSettings),
+      );
+      this.db.runSync(
+        "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('bots_seeded', ?)",
+        JSON.stringify(true),
+      );
+      this.db.runSync(
+        "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('books_seeded', ?)",
+        JSON.stringify(true),
+      );
+    });
+  }
+
+  eraseAllLocalData(): void {
+    this.init();
+    const memoRows = this.db.getAllSync<MemoRow>('SELECT * FROM memos');
+    const diaryRows = this.db.getAllSync<DiaryEntryRow>('SELECT * FROM diary_entries');
+
+    this.db.withTransactionSync(() => {
+      this.db.runSync('DELETE FROM bot_reactions');
+      this.db.runSync('DELETE FROM reaction_history');
+      this.db.runSync('DELETE FROM memos');
+      this.db.runSync('DELETE FROM highlights');
+      this.db.runSync('DELETE FROM diary_entries');
+      this.db.runSync('DELETE FROM diary_books');
+      this.db.runSync('DELETE FROM squad_bots');
+      this.db.runSync('DELETE FROM app_settings');
+    });
+
+    for (const row of memoRows) {
+      deleteLocalMediaFile(row.media_uri);
+      deleteLocalMediaFile(row.thumbnail_uri);
+      deleteLocalMediaFile(row.audio_uri);
+    }
+    for (const row of diaryRows) {
+      const uris = safeJsonParse<string[]>(row.media_uris_json, []);
+      for (const uri of uris) {
+        deleteLocalMediaFile(uri);
+      }
+    }
+    clearAllLocalMediaDirs();
+
+    this.initialized = false;
+    this.init();
+  }
 }
 
 /**
@@ -905,6 +1302,9 @@ export class InMemoryYourDayStore implements YourDayStore {
   private history: { botId: string; templateId: string; usedAt: number }[] = [];
   private highlights = new Map<string, HighlightCollection>();
   private settings: AppSettings = { ...DEFAULT_APP_SETTINGS };
+  private diaryBooks = new Map<string, DiaryBook>();
+  private booksSeeded = false;
+  private diaryEntries = new Map<string, DiaryEntry>();
 
   constructor() {
     this.init();
@@ -916,6 +1316,10 @@ export class InMemoryYourDayStore implements YourDayStore {
         this.bots.set(bot.id, { ...bot });
       }
       this.botsSeeded = true;
+    }
+    if (!this.booksSeeded && this.diaryBooks.size === 0) {
+      this.diaryBooks.set(DEFAULT_DIARY_BOOK.id, { ...DEFAULT_DIARY_BOOK });
+      this.booksSeeded = true;
     }
   }
 
@@ -960,14 +1364,8 @@ export class InMemoryYourDayStore implements YourDayStore {
       );
     }
     if (options?.search && options.search.trim().length > 0) {
-      const q = options.search.trim().toLowerCase();
-      list = list.filter(
-        (m) =>
-          m.caption.toLowerCase().includes(q) ||
-          (m.transcript ?? '').toLowerCase().includes(q) ||
-          (m.songOrActivityTag ?? '').toLowerCase().includes(q) ||
-          m.tags.some((t) => t.toLowerCase().includes(q)),
-      );
+      const search = options.search;
+      list = list.filter((m) => matchesMemoSearch(m, search));
     }
     return list;
   }
@@ -982,12 +1380,16 @@ export class InMemoryYourDayStore implements YourDayStore {
 
   getOnThisDayMemos(nowMs = Date.now()): MemoRecord[] {
     const today = new Date(nowMs);
+    const todayYear = today.getFullYear();
+    const todayMonth = today.getMonth();
+    const todayDay = today.getDate();
     return this.getAllArchivedMemos({ nowMs }).filter((m) => {
       if (m.isBurnMode) return false;
       const d = new Date(m.createdAt);
-      const diffPeriod =
-        d.getFullYear() !== today.getFullYear() || d.getMonth() !== today.getMonth();
-      return diffPeriod && d.getDate() === today.getDate();
+      const isEarlierMonthOrYear =
+        d.getFullYear() < todayYear ||
+        (d.getFullYear() === todayYear && d.getMonth() < todayMonth);
+      return isEarlierMonthOrYear && d.getDate() === todayDay;
     });
   }
 
@@ -996,8 +1398,10 @@ export class InMemoryYourDayStore implements YourDayStore {
       .filter(
         (m) =>
           m.isTimeCapsule &&
+          !m.isBurnMode &&
           m.capsuleUnlockAt != null &&
           m.capsuleUnlockAt > nowMs &&
+          m.capsuleOpenedAt == null &&
           !m.burnedAt,
       )
       .sort((a, b) => (a.capsuleUnlockAt ?? 0) - (b.capsuleUnlockAt ?? 0))
@@ -1015,6 +1419,7 @@ export class InMemoryYourDayStore implements YourDayStore {
       .filter(
         (m) =>
           m.isTimeCapsule &&
+          !m.isBurnMode &&
           m.capsuleUnlockAt != null &&
           m.capsuleUnlockAt <= nowMs &&
           m.capsuleOpenedAt == null &&
@@ -1069,6 +1474,7 @@ export class InMemoryYourDayStore implements YourDayStore {
 
   deleteSquadBot(botId: string): void {
     this.bots.delete(botId);
+    this.history = this.history.filter((h) => h.botId !== botId);
   }
 
   insertBotReactions(reactions: BotReaction[]): void {
@@ -1085,6 +1491,22 @@ export class InMemoryYourDayStore implements YourDayStore {
     return (this.reactions.get(memoId) ?? [])
       .filter((r) => r.viewedAt <= nowMs)
       .sort((a, b) => a.viewedAt - b.viewedAt);
+  }
+
+  getReactionsForMemos(memoIds: string[], nowMs = Date.now()): BotReaction[] {
+    const uniqueIds = Array.from(new Set(memoIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+    const results: BotReaction[] = [];
+    for (const memoId of uniqueIds) {
+      const list = this.reactions.get(memoId);
+      if (!list) continue;
+      for (const reaction of list) {
+        if (reaction.viewedAt <= nowMs) {
+          results.push(reaction);
+        }
+      }
+    }
+    return results.sort((a, b) => a.viewedAt - b.viewedAt);
   }
 
   getAllReactionsForMemo(memoId: string): BotReaction[] {
@@ -1169,6 +1591,147 @@ export class InMemoryYourDayStore implements YourDayStore {
     const memos = this.getMemosInMonth(year, monthIndex0, nowMs);
     return computeMoodInsights(memos);
   }
+
+  getDiaryBooks(): DiaryBook[] {
+    return Array.from(this.diaryBooks.values()).sort((a, b) => {
+      if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return a.createdAt - b.createdAt;
+    });
+  }
+
+  getDiaryBookById(id: string): DiaryBook | null {
+    return this.diaryBooks.get(id) ?? null;
+  }
+
+  saveDiaryBook(book: DiaryBook): void {
+    this.diaryBooks.set(book.id, { ...book });
+  }
+
+  deleteDiaryBook(bookId: string): boolean {
+    const target = this.diaryBooks.get(bookId);
+    if (!target || this.diaryBooks.size <= 1) return false;
+    this.diaryBooks.delete(bookId);
+    for (const [entryId, entry] of Array.from(this.diaryEntries.entries())) {
+      if (entry.bookId === bookId) {
+        this.diaryEntries.delete(entryId);
+      }
+    }
+    if (target.isDefault) {
+      const next = this.getDiaryBooks()[0];
+      if (next) {
+        this.diaryBooks.set(next.id, { ...next, isDefault: true });
+      }
+    }
+    return true;
+  }
+
+  getDiaryEntries(options?: { bookId?: string; search?: string }): DiaryEntry[] {
+    let list = Array.from(this.diaryEntries.values());
+    if (options?.bookId) {
+      list = list.filter((e) => e.bookId === options.bookId);
+    }
+    if (options?.search && options.search.trim().length > 0) {
+      const q = options.search;
+      list = list.filter((e) => matchesDiarySearch(e, q));
+    }
+    return list.sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      return b.createdAt - a.createdAt;
+    });
+  }
+
+  getDiaryEntryById(id: string): DiaryEntry | null {
+    return this.diaryEntries.get(id) ?? null;
+  }
+
+  saveDiaryEntry(entry: DiaryEntry): void {
+    this.diaryEntries.set(entry.id, {
+      ...entry,
+      mediaUris: [...(entry.mediaUris ?? [])],
+      tags: [...(entry.tags ?? [])],
+    });
+    const parent = this.diaryBooks.get(entry.bookId);
+    if (parent) {
+      this.diaryBooks.set(entry.bookId, { ...parent, updatedAt: entry.updatedAt });
+    }
+  }
+
+  deleteDiaryEntry(entryId: string): boolean {
+    return this.diaryEntries.delete(entryId);
+  }
+
+  restoreFromBackup(payload: BackupArchivePayload): void {
+    const currentSettings = this.getSettings();
+    const nowMs = Date.now();
+    this.memos.clear();
+    this.reactions.clear();
+    this.history = [];
+    this.highlights.clear();
+    this.diaryEntries.clear();
+    this.diaryBooks.clear();
+    this.bots.clear();
+
+    const restoredBots =
+      payload.squadBots.length > 0 ? payload.squadBots : DEFAULT_SQUAD_BOTS;
+    for (const bot of restoredBots) {
+      this.bots.set(bot.id, { ...bot });
+    }
+    this.botsSeeded = true;
+
+    const rawBooks =
+      payload.diaryBooks.length > 0
+        ? payload.diaryBooks
+        : [{ ...DEFAULT_DIARY_BOOK, createdAt: nowMs, updatedAt: nowMs }];
+    const hasDefaultBook = rawBooks.some((b) => b.isDefault);
+    const restoredBooks = rawBooks.map((b, idx) =>
+      !hasDefaultBook && idx === 0 ? { ...b, isDefault: true } : b,
+    );
+    for (const book of restoredBooks) {
+      this.diaryBooks.set(book.id, { ...book });
+    }
+    this.booksSeeded = true;
+
+    const validBookIds = new Set(restoredBooks.map((b) => b.id));
+    const fallbackBookId = restoredBooks.find((b) => b.isDefault)?.id ?? restoredBooks[0].id;
+    for (const entry of payload.diaryEntries) {
+      const targetBookId = validBookIds.has(entry.bookId) ? entry.bookId : fallbackBookId;
+      this.saveDiaryEntry({ ...entry, bookId: targetBookId });
+    }
+    for (const memo of payload.memos) {
+      this.insertMemo(memo);
+    }
+    for (const reactions of Object.values(payload.reactionsByMemo ?? {})) {
+      if (Array.isArray(reactions) && reactions.length > 0) {
+        this.insertBotReactions(reactions);
+      }
+    }
+    for (const highlight of payload.highlights) {
+      this.saveHighlight(highlight);
+    }
+
+    this.settings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...(payload.settings ?? {}),
+      pinEnabled: currentSettings.pinEnabled,
+      biometricEnabled: currentSettings.biometricEnabled,
+    };
+  }
+
+  eraseAllLocalData(): void {
+    this.memos.clear();
+    this.reactions.clear();
+    this.history = [];
+    this.highlights.clear();
+    this.diaryEntries.clear();
+    this.diaryBooks.clear();
+    this.bots.clear();
+    this.botsSeeded = false;
+    this.booksSeeded = false;
+    this.settings = { ...DEFAULT_APP_SETTINGS };
+    clearAllLocalMediaDirs();
+    this.init();
+  }
 }
 
 let singletonStore: YourDayStore | null = null;
@@ -1178,6 +1741,7 @@ export function getYourDayStore(): YourDayStore {
     try {
       const sqliteStore = new SQLiteYourDayStore();
       sqliteStore.init();
+      sqliteStore.getSettings();
       singletonStore = sqliteStore;
     } catch (error) {
       console.error(
@@ -1188,4 +1752,21 @@ export function getYourDayStore(): YourDayStore {
     }
   }
   return singletonStore;
+}
+
+export function fallbackToInMemoryStore(reason?: unknown): YourDayStore {
+  if (reason !== undefined) {
+    console.error(
+      '[YourDayStore] Runtime SQLite startup query failed; falling back to volatile in-memory store:',
+      reason,
+    );
+  }
+  if (!(singletonStore instanceof InMemoryYourDayStore)) {
+    singletonStore = new InMemoryYourDayStore();
+  }
+  return singletonStore;
+}
+
+export function resetYourDayStore(): void {
+  singletonStore = null;
 }

@@ -4,6 +4,22 @@ import type { EmotionCategory, LexiconEntry, MoodId, SentimentResult } from '@/t
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
+const NEGATION_BRIDGE_WORDS: ReadonlySet<string> = new Set([
+  'feel',
+  'feeling',
+  'very',
+  'really',
+  'so',
+  'too',
+  'super',
+  'that',
+  'even',
+  'quite',
+  'na',
+  'naman',
+  'pa',
+]);
+
 const PHRASE_LEXICON: { phrase: string; words: string[]; entry: LexiconEntry }[] = Object.entries(
   CUSTOM_MOOD_LEXICON,
 )
@@ -49,8 +65,11 @@ export function analyzeSentimentAndMood(input: {
   };
 
   for (let i = 0; i < tokens.length; i += 1) {
-    const prev = i > 0 ? tokens[i - 1] : '';
-    const isNegated = NEGATION_WORDS.has(prev);
+    const prev1 = i > 0 ? tokens[i - 1] : '';
+    const prev2 = i > 1 ? tokens[i - 2] : '';
+    const isNegated =
+      NEGATION_WORDS.has(prev1) ||
+      (NEGATION_BRIDGE_WORDS.has(prev1) && NEGATION_WORDS.has(prev2));
     const mult = isNegated ? -1 : 1;
 
     // Check multi-word phrases first (enforces word boundaries, negation, and prevents double-counting)

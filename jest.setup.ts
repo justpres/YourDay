@@ -66,6 +66,10 @@ jest.mock('expo-file-system', () => {
     bytes() {
       return Promise.resolve(new Uint8Array(0));
     }
+    arrayBuffer() {
+      return Promise.resolve(new ArrayBuffer(0));
+    }
+    static pickFileAsync = jest.fn(async () => ({ canceled: true, result: null }));
     base64() {
       return Promise.resolve('');
     }
@@ -193,3 +197,99 @@ jest.mock('expo-system-ui', () => ({
   setBackgroundColorAsync: jest.fn(async () => undefined),
   getBackgroundColorAsync: jest.fn(async () => '#FDFBF7'),
 }));
+
+jest.mock('expo-notifications', () => {
+  const scheduled = new Map<
+    string,
+    { identifier: string; content: Record<string, unknown>; trigger: Record<string, unknown> }
+  >();
+  return {
+    DEFAULT_ACTION_IDENTIFIER: 'expo.modules.notifications.actions.DEFAULT',
+    SchedulableTriggerInputTypes: {
+      CALENDAR: 'calendar',
+      DAILY: 'daily',
+      WEEKLY: 'weekly',
+      MONTHLY: 'monthly',
+      YEARLY: 'yearly',
+      DATE: 'date',
+      TIME_INTERVAL: 'timeInterval',
+    },
+    AndroidImportance: {
+      UNKNOWN: 0,
+      UNSPECIFIED: 1,
+      NONE: 2,
+      MIN: 3,
+      LOW: 4,
+      DEFAULT: 5,
+      HIGH: 6,
+      MAX: 7,
+    },
+    AndroidNotificationVisibility: {
+      UNKNOWN: 0,
+      PUBLIC: 1,
+      PRIVATE: 2,
+      SECRET: 3,
+    },
+    setNotificationHandler: jest.fn(),
+    setNotificationChannelAsync: jest.fn(async () => null),
+    getPermissionsAsync: jest.fn(async () => ({
+      status: 'undetermined',
+      granted: false,
+      canAskAgain: true,
+      expires: 'never',
+    })),
+    requestPermissionsAsync: jest.fn(async () => ({
+      status: 'granted',
+      granted: true,
+      canAskAgain: true,
+      expires: 'never',
+    })),
+    getAllScheduledNotificationsAsync: jest.fn(async () => Array.from(scheduled.values())),
+    scheduleNotificationAsync: jest.fn(
+      async (input: {
+        identifier?: string;
+        content: Record<string, unknown>;
+        trigger: Record<string, unknown>;
+      }) => {
+        const identifier = input.identifier ?? `mock-notif-${scheduled.size + 1}`;
+        scheduled.set(identifier, {
+          identifier,
+          content: input.content,
+          trigger: input.trigger,
+        });
+        return identifier;
+      },
+    ),
+    cancelScheduledNotificationAsync: jest.fn(async (identifier: string) => {
+      scheduled.delete(identifier);
+    }),
+    cancelAllScheduledNotificationsAsync: jest.fn(async () => {
+      scheduled.clear();
+    }),
+    dismissNotificationAsync: jest.fn(async () => undefined),
+    dismissAllNotificationsAsync: jest.fn(async () => undefined),
+    getLastNotificationResponse: jest.fn(() => null),
+    getLastNotificationResponseAsync: jest.fn(async () => null),
+    clearLastNotificationResponse: jest.fn(),
+    clearLastNotificationResponseAsync: jest.fn(async () => undefined),
+    addNotificationResponseReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
+    __resetMockStore: () => {
+      scheduled.clear();
+    },
+  };
+});
+
+jest.mock('lucide-react-native', () => {
+  const ReactLib = jest.requireActual<typeof import('react')>('react');
+  return new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        if (prop === '__esModule') return true;
+        return function MockLucideIcon() {
+          return ReactLib.createElement('View', null);
+        };
+      },
+    },
+  );
+});

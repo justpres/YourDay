@@ -7,21 +7,27 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
 import { format } from 'date-fns';
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronUp, Flame, Pause, X } from 'lucide-react-native';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { ChevronUp, Flame, Lock, Pause, X } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  MoodSticker,
+  NotebookGlyph,
+  VibeSticker,
+  WeatherSticker,
+} from '@/components/icons/PaperStickers';
 import { MarginNotesSheet } from '@/components/MarginNotesSheet';
-import { PaperBackground, PolaroidCard, StickyNote } from '@/components/paper';
+import { PaperBackground, PaperText, PolaroidCard, StickyNote } from '@/components/paper';
 import { MOOD_OPTIONS, SQUAD_VIBES, WEATHER_CHIPS } from '@/constants';
 import { useApp } from '@/context/AppContext';
 import { BotAvatar } from '@/squad/BotAvatar';
 import { storagePaths } from '@/storage/paths';
-import { getContrastInkForCard, PAPER_FONTS } from '@/theme/tokens';
+import { computeStoryPrevTapThresholdX, useResponsiveLayout } from '@/theme/responsive';
+import { getContrastInkForCard, RADIUS, SPACING, TOUCH } from '@/theme/tokens';
 
 const STORY_DURATION_MS = 6500;
 const LONG_PRESS_PAUSE_MS = 180;
@@ -162,26 +168,113 @@ const StoryProgressBar = React.memo(function StoryProgressBar({
 
 export default function StoryViewerScreen() {
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const isFocused = useIsFocused();
+  const layout = useResponsiveLayout();
+  const windowWidth = layout.width;
+  const windowHeight = layout.height;
+  const params = useLocalSearchParams<{
+    id?: string | string[];
+    source?: string | string[];
+    highlightId?: string | string[];
+  }>();
+  const id = Array.isArray(params.id) ? params.id[0] : params.id;
+  const source = Array.isArray(params.source) ? params.source[0] : params.source;
+  const highlightId = Array.isArray(params.highlightId)
+    ? params.highlightId[0]
+    : params.highlightId;
   const {
     theme,
     settings,
     store,
     activeMemos,
+    onThisDayMemos,
+    highlights,
     squadBots,
+    isLocked,
+    isBackgroundBlurred,
     getVisibleReactions,
     burnMemo,
   } = useApp();
 
-  const sequence = useMemo(() => {
-    if (!id) return activeMemos;
-    const inActive = activeMemos.findIndex((m) => m.id === id);
-    if (inActive >= 0) return activeMemos;
+  const [mountedAtMs] = useState(() => Date.now());
+
+  const { sequence, sealedCapsuleUnlockAt, expiredBurnId } = useMemo(() => {
+    const isReadable = (memo: (typeof activeMemos)[number]) => {
+      if (memo.burnedAt) return false;
+      if (memo.isBurnMode && memo.expiresAt <= mountedAtMs) return false;
+      if (memo.isTimeCapsule && memo.capsuleUnlockAt != null && memo.capsuleUnlockAt > mountedAtMs) {
+        return false;
+      }
+      return true;
+    };
+
+    if (highlightId) {
+      const hl = highlights.find((h) => h.id === highlightId);
+      if (hl) {
+        const hlMemos = hl.memoIds
+          .map((memoId) => store.getMemoById(memoId))
+          .filter((m): m is NonNullable<typeof m> => m != null && isReadable(m));
+        if (hlMemos.length > 0) {
+          return { sequence: hlMemos, sealedCapsuleUnlockAt: null, expiredBurnId: null };
+        }
+      }
+    }
+
+    if (source === 'onThisDay' && onThisDayMemos.length > 0) {
+      const readable = onThisDayMemos.filter(isReadable);
+      if (readable.length > 0) {
+        return { sequence: readable, sealedCapsuleUnlockAt: null, expiredBurnId: null };
+      }
+    }
+
+    if (!id) {
+      return {
+        sequence: activeMemos.filter(isReadable),
+        sealedCapsuleUnlockAt: null,
+        expiredBurnId: null,
+      };
+    }
+
+    if (source !== 'single') {
+      const inActive = activeMemos.findIndex((m) => m.id === id);
+      if (inActive >= 0) {
+        return {
+          sequence: activeMemos.filter(isReadable),
+          sealedCapsuleUnlockAt: null,
+          expiredBurnId: null,
+        };
+      }
+    }
+
     const single = store.getMemoById(id);
-    return single ? [single] : [];
-  }, [activeMemos, id, store]);
+    if (!single || single.burnedAt) {
+      return { sequence: [], sealedCapsuleUnlockAt: null, expiredBurnId: null };
+    }
+    if (single.isBurnMode && single.expiresAt <= mountedAtMs) {
+      return { sequence: [], sealedCapsuleUnlockAt: null, expiredBurnId: single.id };
+    }
+    if (
+      single.isTimeCapsule &&
+      single.capsuleUnlockAt != null &&
+      single.capsuleUnlockAt > mountedAtMs
+    ) {
+      return {
+        sequence: [],
+        sealedCapsuleUnlockAt: single.capsuleUnlockAt,
+        expiredBurnId: null,
+      };
+    }
+    return { sequence: [single], sealedCapsuleUnlockAt: null, expiredBurnId: null };
+  }, [activeMemos, highlights, highlightId, id, mountedAtMs, onThisDayMemos, source, store]);
+
+  useEffect(() => {
+    if (expiredBurnId) {
+      burnMemo(expiredBurnId);
+    }
+  }, [expiredBurnId, burnMemo]);
 
   const sequenceIds = useMemo(() => sequence.map((m) => m.id), [sequence]);
+  const routeKey = `${id ?? ''}:${source ?? ''}:${highlightId ?? ''}`;
 
   const initialIdx = useMemo(() => {
     const idx = sequence.findIndex((m) => m.id === id);
@@ -189,7 +282,7 @@ export default function StoryViewerScreen() {
   }, [sequence, id]);
 
   const [cursor, setCursor] = useState(() => ({
-    routeId: id,
+    routeKey,
     index: initialIdx,
     resetNonce: 0,
   }));
@@ -212,13 +305,12 @@ export default function StoryViewerScreen() {
 
   useEffect(() => {
     hasNavigatedBackRef.current = false;
-  }, [id]);
+  }, [routeKey]);
 
-  // Derive resynced & clamped index directly during render (avoids cascading setState in effects)
-  const rawIndex = cursor.routeId === id ? cursor.index : initialIdx;
+  const rawIndex = cursor.routeKey === routeKey ? cursor.index : initialIdx;
   const currentIndex =
     sequence.length > 0 ? Math.min(Math.max(0, rawIndex), sequence.length - 1) : 0;
-  const resetNonce = cursor.routeId === id ? cursor.resetNonce : 0;
+  const resetNonce = cursor.routeKey === routeKey ? cursor.resetNonce : 0;
 
   const safeGoBack = useCallback(() => {
     if (hasNavigatedBackRef.current) return;
@@ -243,7 +335,6 @@ export default function StoryViewerScreen() {
     [currentMemoId, getVisibleReactions],
   );
 
-  // Only poll every 3s while staggered bot views are still trickling in
   useEffect(() => {
     if (!currentMemoId || visibleReactions.length >= allReactionsCount) return;
     const interval = setInterval(() => setTick((t) => t + 1), 3000);
@@ -256,47 +347,89 @@ export default function StoryViewerScreen() {
     if (burnPending) return;
     setCursor((prev) => {
       const base =
-        prev.routeId === id
+        prev.routeKey === routeKey
           ? Math.min(Math.max(0, prev.index), Math.max(0, sequence.length - 1))
           : initialIdx;
-      const nextNonce = (prev.routeId === id ? prev.resetNonce : 0) + 1;
+      const nextNonce = (prev.routeKey === routeKey ? prev.resetNonce : 0) + 1;
       return {
-        routeId: id,
+        routeKey,
         index: base > 0 ? base - 1 : 0,
         resetNonce: nextNonce,
       };
     });
-  }, [burnPending, id, initialIdx, sequence.length]);
+  }, [burnPending, routeKey, initialIdx, sequence.length]);
 
   const goNext = useCallback(() => {
     if (burnPending) return;
     if (currentIndex + 1 < sequence.length) {
       setCursor({
-        routeId: id,
+        routeKey,
         index: currentIndex + 1,
         resetNonce: resetNonce + 1,
       });
     } else {
       safeGoBack();
     }
-  }, [burnPending, currentIndex, id, resetNonce, sequence.length, safeGoBack]);
+  }, [burnPending, currentIndex, routeKey, resetNonce, sequence.length, safeGoBack]);
 
-  const isTimerPaused = paused || drawerOpen || burnPending;
+  const isTimerPaused =
+    paused || drawerOpen || burnPending || !isFocused || isLocked || isBackgroundBlurred;
+  const photoHeight = layout.isShortHeight
+    ? Math.max(120, Math.min(180, Math.round(windowHeight * 0.34)))
+    : Math.max(200, Math.min(340, Math.round(windowHeight * 0.36)));
+  const stickyMaxHeight = layout.isShortHeight
+    ? Math.max(170, Math.round(windowHeight * 0.46))
+    : 420;
+  const stickyMinHeight = layout.isShortHeight ? 130 : 240;
+  const storyBandStyle = layout.storyMaxWidth
+    ? { maxWidth: layout.storyMaxWidth, width: '100%' as const, alignSelf: 'center' as const }
+    : undefined;
+  const prevTapThresholdX = computeStoryPrevTapThresholdX(
+    windowWidth,
+    layout.storyMaxWidth,
+    layout.screenMarginHorizontal,
+  );
 
   if (!currentMemo) {
     return (
       <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
-        <SafeAreaView style={styles.emptyWrap}>
-          <Text style={[styles.emptyText, { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand }]}>
-            This page has faded away.
-          </Text>
+        <SafeAreaView style={styles.emptyWrap} edges={['top', 'bottom', 'left', 'right']}>
+          {sealedCapsuleUnlockAt ? (
+            <>
+              <View style={[styles.sealedBadge, { backgroundColor: theme.washiYellow }]}>
+                <Lock size={28} color={theme.primaryInk} />
+              </View>
+              <PaperText
+                variant="display"
+                centered
+                style={[styles.emptyText, { color: theme.primaryInk }]}
+              >
+                Sealed Time Capsule
+              </PaperText>
+              <PaperText
+                variant="uiRegular"
+                centered
+                style={[styles.sealedSub, { color: theme.pencilSecondary }]}
+              >
+                Locked for Future You until {format(sealedCapsuleUnlockAt, 'MMM d, yyyy')}.
+              </PaperText>
+            </>
+          ) : (
+            <PaperText
+              variant="hand"
+              centered
+              style={[styles.emptyText, { color: theme.primaryInk }]}
+            >
+              This page has faded away.
+            </PaperText>
+          )}
           <Pressable
             onPress={safeGoBack}
             style={[styles.backBtn, { backgroundColor: theme.inkAccent }]}
           >
-            <Text style={[styles.backBtnText, { fontFamily: PAPER_FONTS.uiBold }]}>
+            <PaperText variant="uiBold" centered style={styles.backBtnText}>
               Back to Notebook
-            </Text>
+            </PaperText>
           </Pressable>
         </SafeAreaView>
       </PaperBackground>
@@ -307,7 +440,9 @@ export default function StoryViewerScreen() {
   const vibeMeta = SQUAD_VIBES.find((v) => v.id === currentMemo.squadVibe);
   const weatherMeta = WEATHER_CHIPS.find((w) => w.id === currentMemo.weatherLabel);
   const pollSticker = currentMemo.stickers.find((s) => s.kind === 'poll');
-  const stageLeftPad = settings.paperStyle === 'classic_ruled' ? 16 : 0;
+  const stageLeftPad = settings.paperStyle === 'classic_ruled' ? SPACING.md : 0;
+  const stickyCardBg = currentMemo.cardBackground ?? theme.washiYellow;
+  const stickyCardInk = getContrastInkForCard(stickyCardBg);
 
   const handleReleaseBurn = () => {
     if (burnPending || isBurningRef.current) return;
@@ -366,40 +501,114 @@ export default function StoryViewerScreen() {
 
   return (
     <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
-      <SafeAreaView style={styles.safe}>
-        {/* Progress Bars (native-driven, zero 80ms React re-renders) */}
-        <StoryProgressBar
-          ids={sequenceIds}
-          activeIndex={currentIndex}
-          resetNonce={resetNonce}
-          paused={isTimerPaused}
-          durationMs={STORY_DURATION_MS}
-          trackColor={theme.ruledLine}
-          fillColor={theme.inkAccent}
-          onComplete={goNext}
-        />
+      <SafeAreaView
+        style={[styles.safe, { paddingHorizontal: layout.screenMarginHorizontal }]}
+        edges={['top', 'bottom', 'left', 'right']}
+      >
+        {/* Progress Bars */}
+        <View style={storyBandStyle}>
+          <StoryProgressBar
+            ids={sequenceIds}
+            activeIndex={currentIndex}
+            resetNonce={resetNonce}
+            paused={isTimerPaused}
+            durationMs={STORY_DURATION_MS}
+            trackColor={theme.ruledLine}
+            fillColor={theme.inkAccent}
+            onComplete={goNext}
+          />
+        </View>
 
         {/* Top Meta Bar */}
-        <View style={[styles.topMeta, { paddingLeft: settings.paperStyle === 'classic_ruled' ? 24 : 4 }]}>
-          <View>
-            <Text
-              style={[
-                styles.topDate,
-                { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
-              ]}
-            >
+        <View
+          style={[
+            styles.topMeta,
+            storyBandStyle,
+            {
+              paddingLeft:
+                !layout.isTabletWidth && settings.paperStyle === 'classic_ruled' ? SPACING.md : 0,
+            },
+          ]}
+        >
+          <View style={styles.topMetaLeft}>
+            <PaperText variant="display" style={[styles.topDate, { color: theme.primaryInk }]}>
               {format(currentMemo.createdAt, 'MMM d · h:mm a')}
-            </Text>
-            <Text
-              style={[
-                styles.topSub,
-                { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiSemiBold },
-              ]}
-            >
-              {vibeMeta ? `${vibeMeta.emoji} ${vibeMeta.label}` : 'YourDay'}
-              {weatherMeta ? ` · ${weatherMeta.emoji} ${weatherMeta.label}` : ''}
-              {isTimerPaused ? ' · Paused' : ''}
-            </Text>
+            </PaperText>
+            <View style={styles.topSubRow}>
+              {vibeMeta ? (
+                <View style={styles.metaChipInline}>
+                  <VibeSticker
+                    vibeId={vibeMeta.id}
+                    size={14}
+                    inkColor={theme.pencilSecondary}
+                  />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.topSub, { color: theme.pencilSecondary }]}
+                  >
+                    {vibeMeta.label}
+                  </PaperText>
+                </View>
+              ) : (
+                <PaperText
+                  variant="uiSemiBold"
+                  style={[styles.topSub, { color: theme.pencilSecondary }]}
+                >
+                  YourDay
+                </PaperText>
+              )}
+              {currentMemo.isTimeCapsule ? (
+                <View style={styles.metaChipInline}>
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.topSub, { color: theme.pencilSecondary }]}
+                  >
+                    ·
+                  </PaperText>
+                  <NotebookGlyph
+                    kind="capsule"
+                    size={13}
+                    inkColor={theme.pencilSecondary}
+                    accentColor={theme.washiYellow}
+                  />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.topSub, { color: theme.pencilSecondary }]}
+                  >
+                    Time Capsule
+                  </PaperText>
+                </View>
+              ) : null}
+              {weatherMeta ? (
+                <View style={styles.metaChipInline}>
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.topSub, { color: theme.pencilSecondary }]}
+                  >
+                    ·
+                  </PaperText>
+                  <WeatherSticker
+                    weatherId={weatherMeta.id}
+                    size={14}
+                    inkColor={theme.pencilSecondary}
+                  />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.topSub, { color: theme.pencilSecondary }]}
+                  >
+                    {weatherMeta.label}
+                  </PaperText>
+                </View>
+              ) : null}
+              {isTimerPaused ? (
+                <PaperText
+                  variant="uiSemiBold"
+                  style={[styles.topSub, { color: theme.pencilSecondary }]}
+                >
+                  · Paused
+                </PaperText>
+              ) : null}
+            </View>
           </View>
 
           <View style={styles.topActions}>
@@ -407,19 +616,23 @@ export default function StoryViewerScreen() {
             <Pressable
               disabled={burnPending}
               onPress={handleReleaseBurn}
-              hitSlop={10}
+              accessibilityLabel="Tear out and release page"
               style={styles.iconAction}
             >
               <Flame size={19} color={theme.burnEmber} />
             </Pressable>
-            <Pressable onPress={safeGoBack} hitSlop={10} style={styles.iconAction}>
+            <Pressable
+              onPress={safeGoBack}
+              accessibilityLabel="Close viewer"
+              style={styles.iconAction}
+            >
               <X size={22} color={theme.primaryInk} />
             </Pressable>
           </View>
         </View>
 
         {/* Interactive Tap Canvas */}
-        <View style={[styles.stage, { paddingLeft: stageLeftPad }]}>
+        <View style={[styles.stage, { paddingLeft: layout.isTabletWidth ? 0 : stageLeftPad }]}>
           <Pressable
             style={styles.leftZone}
             delayLongPress={LONG_PRESS_PAUSE_MS}
@@ -435,31 +648,38 @@ export default function StoryViewerScreen() {
             onPressOut={() => setPaused(false)}
           />
 
-          <Animated.View pointerEvents="box-none" style={[styles.cardContainer, tearStyle]}>
+          <Animated.View
+            pointerEvents="box-none"
+            style={[styles.cardContainer, storyBandStyle, tearStyle]}
+          >
             {currentMemo.mediaUri ? (
               <View pointerEvents="none">
                 <PolaroidCard
                   theme={theme}
                   tapeColor={theme.washiYellow}
                   caption={currentMemo.caption}
-                  maxCaptionLines={undefined}
+                  maxCaptionLines={layout.isShortHeight ? 2 : undefined}
                   timestampLabel={format(currentMemo.createdAt, 'h:mm a')}
-                  moodEmoji={moodMeta?.emoji}
+                  moodId={currentMemo.mood}
                   rotateDeg={-0.6}
                 >
                   <Image
                     source={{ uri: storagePaths.resolveDocumentPath(currentMemo.mediaUri) }}
-                    style={styles.storyPhoto}
+                    style={[styles.storyPhoto, { height: photoHeight }]}
                   />
                 </PolaroidCard>
               </View>
             ) : (
               <StickyNote
-                backgroundColor={currentMemo.cardBackground ?? theme.washiYellow}
+                backgroundColor={stickyCardBg}
                 tapeColor={theme.washiBlush}
                 showTape
                 rotateDeg={-0.6}
-                style={styles.storySticky}
+                style={{
+                  ...styles.storySticky,
+                  minHeight: stickyMinHeight,
+                  maxHeight: stickyMaxHeight,
+                }}
               >
                 <ScrollView
                   nestedScrollEnabled
@@ -469,41 +689,35 @@ export default function StoryViewerScreen() {
                 >
                   <Pressable
                     delayLongPress={LONG_PRESS_PAUSE_MS}
-                    onPress={goNext}
+                    onPress={(e) => {
+                      if (e.nativeEvent.pageX < prevTapThresholdX) {
+                        goPrev();
+                      } else {
+                        goNext();
+                      }
+                    }}
                     onLongPress={() => setPaused(true)}
                     onPressOut={() => setPaused(false)}
                     style={styles.storyStickyTapArea}
                   >
                     {moodMeta ? (
-                      <Text style={styles.bigMood}>{moodMeta.emoji}</Text>
+                      <MoodSticker moodId={moodMeta.id} size={44} inkColor={stickyCardInk} />
                     ) : null}
-                    <Text
-                      style={[
-                        styles.storyTextBody,
-                        {
-                          color: getContrastInkForCard(
-                            currentMemo.cardBackground ?? theme.washiYellow,
-                          ),
-                          fontFamily: PAPER_FONTS.bodyHand,
-                        },
-                      ]}
+                    <PaperText
+                      variant="hand"
+                      centered
+                      style={[styles.storyTextBody, { color: stickyCardInk }]}
                     >
                       {currentMemo.caption || 'Quiet check-in'}
-                    </Text>
+                    </PaperText>
                     {currentMemo.tags.length > 0 ? (
-                      <Text
-                        style={[
-                          styles.storyTags,
-                          {
-                            color: `${getContrastInkForCard(
-                              currentMemo.cardBackground ?? theme.washiYellow,
-                            )}BB`,
-                            fontFamily: PAPER_FONTS.uiSemiBold,
-                          },
-                        ]}
+                      <PaperText
+                        variant="uiSemiBold"
+                        centered
+                        style={[styles.storyTags, { color: `${stickyCardInk}BB` }]}
                       >
                         {currentMemo.tags.map((t) => `#${t}`).join('  ')}
-                      </Text>
+                      </PaperText>
                     ) : null}
                   </Pressable>
                 </ScrollView>
@@ -520,22 +734,20 @@ export default function StoryViewerScreen() {
                   { backgroundColor: theme.polaroidFrame, borderColor: theme.ruledLine },
                 ]}
               >
-                <Text
-                  style={[
-                    styles.pollTitle,
-                    { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                  ]}
+                <PaperText
+                  variant="hand"
+                  centered
+                  style={[styles.pollTitle, { color: theme.primaryInk }]}
                 >
                   Poll: {pollSticker.question}
-                </Text>
-                <Text
-                  style={[
-                    styles.pollHint,
-                    { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                  ]}
+                </PaperText>
+                <PaperText
+                  variant="uiRegular"
+                  centered
+                  style={[styles.pollHint, { color: theme.pencilSecondary }]}
                 >
                   Tap to open Margin Notes &amp; see how your squad voted
-                </Text>
+                </PaperText>
               </Pressable>
             ) : null}
           </Animated.View>
@@ -546,6 +758,7 @@ export default function StoryViewerScreen() {
           onPress={() => setDrawerOpen(true)}
           style={[
             styles.marginBar,
+            storyBandStyle,
             { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
           ]}
         >
@@ -553,14 +766,13 @@ export default function StoryViewerScreen() {
             <View style={styles.avatarRow}>
               {visibleReactions.slice(0, 4).map((rx) => {
                 const bot = botById.get(rx.botId);
-                if (!bot) return null;
                 return (
                   <BotAvatar
                     key={rx.id}
-                    styleId={bot.avatarStyle}
-                    seed={bot.avatarSeed}
-                    label={bot.name}
-                    bgColor={bot.avatarBgColor}
+                    styleId={bot?.avatarStyle ?? 'notionists'}
+                    seed={bot?.avatarSeed ?? rx.botId}
+                    label={bot?.name ?? 'Past Buddy'}
+                    bgColor={bot?.avatarBgColor ?? theme.washiYellow}
                     size={28}
                     borderColor={theme.paperElevated}
                     style={styles.overlapAvatar}
@@ -569,24 +781,19 @@ export default function StoryViewerScreen() {
               })}
             </View>
             <View>
-              <Text
-                style={[
-                  styles.marginCount,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                ]}
-              >
+              <PaperText variant="uiBold" style={[styles.marginCount, { color: theme.primaryInk }]}>
                 {visibleReactions.length > 0
                   ? `Margin Notes · ${visibleReactions.length} seen`
-                  : 'Margin Notes · Waiting for squad'}
-              </Text>
-              <Text
-                style={[
-                  styles.marginSub,
-                  { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                ]}
+                  : allReactionsCount > 0
+                    ? 'Margin Notes · Waiting for squad'
+                    : 'Margin Notes · Solo page'}
+              </PaperText>
+              <PaperText
+                variant="uiRegular"
+                style={[styles.marginSub, { color: theme.pencilSecondary }]}
               >
                 Tap to read notes &amp; reactions
-              </Text>
+              </PaperText>
             </View>
           </View>
           <ChevronUp size={20} color={theme.inkAccent} />
@@ -610,13 +817,13 @@ export default function StoryViewerScreen() {
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    paddingHorizontal: 18,
+    paddingHorizontal: SPACING.md,
   },
   progressRow: {
     flexDirection: 'row',
     gap: 5,
-    marginTop: 8,
-    marginBottom: 10,
+    marginTop: SPACING.xs,
+    marginBottom: SPACING.sm,
   },
   progressTrack: {
     flex: 1,
@@ -632,11 +839,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingLeft: 24,
+    gap: SPACING.xs,
+  },
+  topMetaLeft: {
+    flex: 1,
   },
   topDate: {
     fontSize: 25,
-    lineHeight: 32,
+  },
+  topSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
+  },
+  metaChipInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
   },
   topSub: {
     fontSize: 12,
@@ -644,15 +864,17 @@ const styles = StyleSheet.create({
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: SPACING.xxs,
   },
   iconAction: {
-    padding: 4,
+    width: TOUCH.minTarget,
+    height: TOUCH.minTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   stage: {
     flex: 1,
     justifyContent: 'center',
-    paddingLeft: 16,
   },
   leftZone: {
     position: 'absolute',
@@ -671,20 +893,20 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   cardContainer: {
-    gap: 14,
+    gap: SPACING.md,
     zIndex: 2,
     maxHeight: '88%',
   },
   storyPhoto: {
     width: '100%',
     height: 320,
-    borderRadius: 4,
+    borderRadius: RADIUS.xs,
     resizeMode: 'cover',
   },
   storySticky: {
     minHeight: 240,
     maxHeight: 420,
-    padding: 20,
+    padding: SPACING.md,
     justifyContent: 'center',
   },
   storyStickyScroll: {
@@ -697,24 +919,20 @@ const styles = StyleSheet.create({
   storyStickyTapArea: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
-    paddingVertical: 6,
-  },
-  bigMood: {
-    fontSize: 38,
+    gap: SPACING.sm,
+    paddingVertical: SPACING.xs,
   },
   storyTextBody: {
     fontSize: 27,
-    lineHeight: 35,
     textAlign: 'center',
   },
   storyTags: {
     fontSize: 13,
-    marginTop: 6,
+    marginTop: SPACING.xs,
   },
   pollBadge: {
-    padding: 12,
-    borderRadius: 10,
+    padding: SPACING.sm,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
     alignItems: 'center',
     gap: 2,
@@ -730,16 +948,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 16,
+    minHeight: TOUCH.comfortableTarget,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
-    marginBottom: 12,
+    marginBottom: SPACING.sm,
   },
   marginLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: SPACING.sm,
   },
   avatarRow: {
     flexDirection: 'row',
@@ -757,15 +976,29 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 14,
+    paddingHorizontal: SPACING.lg,
+    gap: SPACING.md,
+  },
+  sealedBadge: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sealedSub: {
+    fontSize: 14,
+    textAlign: 'center',
   },
   emptyText: {
-    fontSize: 22,
+    fontSize: 24,
   },
   backBtn: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 16,
+    minHeight: TOUCH.minTarget,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   backBtnText: {
     color: '#FDFBF7',

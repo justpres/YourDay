@@ -1,11 +1,13 @@
 import React, { useMemo } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { formatDistanceToNow } from 'date-fns';
 import { Eye, X } from 'lucide-react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PaperBackground, StickyNote } from '@/components/paper';
+import { ReactionSticker } from '@/components/icons/PaperStickers';
+import { PaperBackground, PaperText, StickyNote } from '@/components/paper';
+import { useApp } from '@/context/AppContext';
 import { BotAvatar } from '@/squad/BotAvatar';
-import { PAPER_FONTS } from '@/theme/tokens';
+import { ALL_MODAL_ORIENTATIONS, useResponsiveLayout } from '@/theme/responsive';
+import { RADIUS, SPACING, TOUCH } from '@/theme/tokens';
 import type {
   BotReaction,
   MemoRecord,
@@ -35,7 +37,9 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
   theme,
   paperStyle,
 }: MarginNotesSheetProps) {
-  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
+  const { insets } = layout;
+  const { isLocked, isBackgroundBlurred } = useApp();
   const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const pollSticker = memo.stickers.find((s) => s.kind === 'poll');
   const noteColors = [theme.washiYellow, theme.washiSage, theme.washiBlush, theme.washiSky];
@@ -43,44 +47,66 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
     () => reactions.filter((r) => r.pollVoteIndex != null).length,
     [reactions],
   );
-  const remainingCount = allReactionsCount - reactions.length;
+  const remainingCount = Math.max(0, allReactionsCount - reactions.length);
+  const effectiveVisible = visible && !isLocked && !isBackgroundBlurred;
 
   return (
     <Modal
-      visible={visible}
+      visible={effectiveVisible}
       animationType="slide"
       transparent
       statusBarTranslucent
+      supportedOrientations={[...ALL_MODAL_ORIENTATIONS]}
       onRequestClose={onClose}
     >
-      <View style={styles.backdrop}>
+      <View
+        style={[
+          styles.backdrop,
+          { paddingLeft: insets.left, paddingRight: insets.right },
+        ]}
+      >
         <Pressable style={styles.dismissArea} onPress={onClose} />
-        <View style={[styles.sheet, { borderColor: theme.ruledLine }]}>
+        <View
+          style={[
+            styles.sheet,
+            {
+              borderColor: theme.ruledLine,
+              height: layout.isShortHeight ? '88%' : '66%',
+              maxHeight: layout.isShortHeight ? '92%' : '82%',
+            },
+            layout.modalMaxWidth
+              ? {
+                  maxWidth: layout.modalMaxWidth,
+                  width: '100%',
+                  alignSelf: 'center',
+                  borderLeftWidth: 1,
+                  borderRightWidth: 1,
+                }
+              : null,
+          ]}
+        >
           <PaperBackground theme={theme} paperStyle={paperStyle} showMarginLine={false}>
             <View style={[styles.handle, { backgroundColor: theme.ruledLine }]} />
             <View style={[styles.header, { borderBottomColor: theme.ruledLine }]}>
               <View style={styles.headerLeft}>
                 <Eye size={18} color={theme.inkAccent} />
-                <Text
-                  style={[
-                    styles.title,
-                    { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
-                  ]}
-                >
+                <PaperText variant="display" style={[styles.title, { color: theme.primaryInk }]}>
                   Margin Notes
-                </Text>
+                </PaperText>
                 <View style={[styles.countPill, { backgroundColor: theme.washiYellow }]}>
-                  <Text
-                    style={[
-                      styles.countText,
-                      { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                    ]}
+                  <PaperText
+                    variant="uiBold"
+                    style={[styles.countText, { color: theme.primaryInk }]}
                   >
                     {reactions.length} seen
-                  </Text>
+                  </PaperText>
                 </View>
               </View>
-              <Pressable onPress={onClose} hitSlop={12}>
+              <Pressable
+                onPress={onClose}
+                accessibilityLabel="Close Margin Notes"
+                style={styles.closeBtn}
+              >
                 <X size={20} color={theme.pencilSecondary} />
               </Pressable>
             </View>
@@ -88,7 +114,7 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
             <ScrollView
               contentContainerStyle={[
                 styles.scrollContent,
-                { paddingBottom: Math.max(20, insets.bottom + 16) },
+                { paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.md) },
               ]}
             >
               {pollSticker && pollSticker.kind === 'poll' ? (
@@ -98,14 +124,12 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
                     { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.pollQuestion,
-                      { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                    ]}
+                  <PaperText
+                    variant="hand"
+                    style={[styles.pollQuestion, { color: theme.primaryInk }]}
                   >
                     Poll: {pollSticker.question}
-                  </Text>
+                  </PaperText>
                   {pollSticker.options.map((opt, idx) => {
                     const votes = reactions.filter((r) => r.pollVoteIndex === idx).length;
                     const pct =
@@ -113,22 +137,18 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
                     return (
                       <View key={`${idx}-${opt}`} style={styles.pollRow}>
                         <View style={styles.pollLabelRow}>
-                          <Text
-                            style={[
-                              styles.pollOptionText,
-                              { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                            ]}
+                          <PaperText
+                            variant="uiSemiBold"
+                            style={[styles.pollOptionText, { color: theme.primaryInk }]}
                           >
                             {opt}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.pollPct,
-                              { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                            ]}
+                          </PaperText>
+                          <PaperText
+                            variant="uiRegular"
+                            style={[styles.pollPct, { color: theme.pencilSecondary }]}
                           >
                             {votes} ({pct}%)
-                          </Text>
+                          </PaperText>
                         </View>
                         <View style={[styles.barTrack, { backgroundColor: theme.ruledLine }]}>
                           <View
@@ -146,59 +166,67 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
 
               {reactions.length === 0 ? (
                 <View style={styles.emptyBox}>
-                  <Text
-                    style={[
-                      styles.emptyTitle,
-                      { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                    ]}
+                  <PaperText
+                    variant="hand"
+                    centered
+                    style={[styles.emptyTitle, { color: theme.primaryInk }]}
                   >
-                    Your squad is flipping to your page...
-                  </Text>
-                  <Text
-                    style={[
-                      styles.emptySub,
-                      { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                    ]}
+                    {allReactionsCount > 0
+                      ? 'Your squad is flipping to your page...'
+                      : 'Quiet solo page'}
+                  </PaperText>
+                  <PaperText
+                    variant="uiRegular"
+                    centered
+                    style={[styles.emptySub, { color: theme.pencilSecondary }]}
                   >
-                    Views trickle in naturally over the next few moments ({allReactionsCount}{' '}
-                    {allReactionsCount === 1 ? 'buddy' : 'buddies'} on their way).
-                  </Text>
+                    {allReactionsCount > 0
+                      ? `Views trickle in naturally over the next few moments (${allReactionsCount} ${
+                          allReactionsCount === 1 ? 'buddy' : 'buddies'
+                        } on their way).`
+                      : 'All squad buddies were paused when you created this page.'}
+                  </PaperText>
                 </View>
               ) : (
                 reactions.map((rx, index) => {
                   const bot = botById.get(rx.botId);
-                  if (!bot) return null;
+                  const displayName = bot?.name ?? 'Past Buddy';
+                  const avatarStyle = bot?.avatarStyle ?? 'notionists';
+                  const avatarSeed = bot?.avatarSeed ?? rx.botId;
+                  const avatarBgColor = bot?.avatarBgColor ?? theme.washiYellow;
                   const seenAgo = formatDistanceToNow(rx.viewedAt, { addSuffix: true });
                   return (
                     <View key={rx.id} style={styles.viewerBlock}>
                       <View style={styles.viewerRow}>
                         <BotAvatar
-                          styleId={bot.avatarStyle}
-                          seed={bot.avatarSeed}
-                          label={bot.name}
-                          bgColor={bot.avatarBgColor}
+                          styleId={avatarStyle}
+                          seed={avatarSeed}
+                          label={displayName}
+                          bgColor={avatarBgColor}
                           size={42}
                           borderColor={theme.ruledLine}
                         />
                         <View style={styles.viewerMeta}>
-                          <Text
-                            style={[
-                              styles.botName,
-                              { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                            ]}
+                          <PaperText
+                            variant="uiBold"
+                            style={[styles.botName, { color: theme.primaryInk }]}
                           >
-                            {bot.name}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.seenTime,
-                              { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                            ]}
+                            {displayName}
+                          </PaperText>
+                          <PaperText
+                            variant="uiRegular"
+                            style={[styles.seenTime, { color: theme.pencilSecondary }]}
                           >
                             peeked {seenAgo}
-                          </Text>
+                          </PaperText>
                         </View>
-                        <Text style={styles.reactionEmoji}>{rx.emoji}</Text>
+                        <View style={styles.stickerWrap}>
+                          <ReactionSticker
+                            reactionKey={rx.emoji}
+                            size={26}
+                            inkColor={theme.primaryInk}
+                          />
+                        </View>
                       </View>
 
                       {rx.noteText ? (
@@ -207,26 +235,22 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
                           rotateDeg={index % 2 === 0 ? -0.6 : 0.7}
                           style={styles.noteCard}
                         >
-                          <Text
-                            style={[
-                              styles.noteText,
-                              { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                            ]}
+                          <PaperText
+                            variant="hand"
+                            style={[styles.noteText, { color: theme.primaryInk }]}
                           >
                             {rx.noteText}
-                          </Text>
+                          </PaperText>
                         </StickyNote>
                       ) : null}
 
                       {rx.promptReply ? (
-                        <Text
-                          style={[
-                            styles.promptReply,
-                            { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.bodyHand },
-                          ]}
+                        <PaperText
+                          variant="hand"
+                          style={[styles.promptReply, { color: theme.pencilSecondary }]}
                         >
                           ↳ &ldquo;{rx.promptReply}&rdquo;
-                        </Text>
+                        </PaperText>
                       ) : null}
                     </View>
                   );
@@ -234,15 +258,14 @@ export const MarginNotesSheet = React.memo(function MarginNotesSheet({
               )}
 
               {remainingCount > 0 && reactions.length > 0 ? (
-                <Text
-                  style={[
-                    styles.moreHint,
-                    { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                  ]}
+                <PaperText
+                  variant="uiRegular"
+                  centered
+                  style={[styles.moreHint, { color: theme.pencilSecondary }]}
                 >
                   {remainingCount} more squad {remainingCount === 1 ? 'buddy' : 'buddies'} peeking
                   soon...
-                </Text>
+                </PaperText>
               ) : null}
             </ScrollView>
           </PaperBackground>
@@ -263,8 +286,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     height: '66%',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
     overflow: 'hidden',
     borderTopWidth: 1,
   },
@@ -273,42 +296,49 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
     alignSelf: 'center',
-    marginTop: 10,
+    marginTop: SPACING.sm,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 22,
-    paddingVertical: 12,
+    paddingLeft: SPACING.md,
+    paddingRight: SPACING.xs,
+    paddingVertical: SPACING.xs,
     borderBottomWidth: 1,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SPACING.xs,
   },
   title: {
     fontSize: 26,
   },
   countPill: {
-    paddingHorizontal: 10,
+    paddingHorizontal: SPACING.sm,
     paddingVertical: 3,
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
   },
   countText: {
     fontSize: 12,
   },
+  closeBtn: {
+    width: TOUCH.minTarget,
+    height: TOUCH.minTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    gap: 16,
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.md,
+    gap: SPACING.md,
   },
   pollCard: {
-    padding: 12,
-    borderRadius: 8,
+    padding: SPACING.sm,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
-    gap: 8,
+    gap: SPACING.xs,
   },
   pollQuestion: {
     fontSize: 18,
@@ -336,7 +366,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   emptyBox: {
-    paddingVertical: 28,
+    paddingVertical: SPACING.lg,
     alignItems: 'center',
     gap: 6,
   },
@@ -348,12 +378,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   viewerBlock: {
-    gap: 8,
+    gap: SPACING.xs,
   },
   viewerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: SPACING.sm,
   },
   viewerMeta: {
     flex: 1,
@@ -364,25 +394,27 @@ const styles = StyleSheet.create({
   seenTime: {
     fontSize: 12,
   },
-  reactionEmoji: {
-    fontSize: 22,
+  stickerWrap: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   noteCard: {
-    marginLeft: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    marginLeft: SPACING.sm,
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.sm,
   },
   noteText: {
     fontSize: 17,
-    lineHeight: 22,
   },
   promptReply: {
-    marginLeft: 16,
+    marginLeft: SPACING.md,
     fontSize: 15,
   },
   moreHint: {
     textAlign: 'center',
     fontSize: 12,
-    marginTop: 4,
+    marginTop: SPACING.xxs,
   },
 });

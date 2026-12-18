@@ -1,16 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AppState,
   Image,
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
 import { format } from 'date-fns';
-import { useIsFocused, useRouter } from 'expo-router';
+import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import {
+  BookMarked,
   Camera,
   Clock,
   Feather,
@@ -23,32 +22,50 @@ import {
   X,
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MoodSticker, NotebookGlyph } from '@/components/icons/PaperStickers';
 import {
   HandDrawnRing,
   PaperBackground,
+  PaperText,
   PolaroidCard,
   StickyNote,
 } from '@/components/paper';
-import { DAILY_PROMPTS, MOOD_OPTIONS } from '@/constants';
+import { DAILY_PROMPTS } from '@/constants';
 import { useApp } from '@/context/AppContext';
 import { BotAvatar } from '@/squad/BotAvatar';
-import { formatLocalDateKey } from '@/storage/database';
 import { storagePaths } from '@/storage/paths';
-import { getContrastInkForCard, PAPER_FONTS } from '@/theme/tokens';
+import { useResponsiveLayout } from '@/theme/responsive';
+import {
+  getContrastInkForCard,
+  getScreenHorizontalPadding,
+  LAYOUT,
+  RADIUS,
+  SPACING,
+  TOUCH,
+} from '@/theme/tokens';
+import { useLiveNowMs } from '@/utils/useLiveNowMs';
+import { getFeaturedTodayWrapped } from '@/wrapped/wrappedEngine';
 
 export default function TodayScreen() {
   const router = useRouter();
   const {
     theme,
     settings,
+    snapshotAtMs,
     activeMemos,
+    archivedMemos,
     onThisDayMemos,
+    sealedCapsules,
     readyCapsules,
     squadBots,
+    diaryBooks,
+    diaryEntries,
+    refreshAll,
     getVisibleReactions,
     updateSettings,
     openCapsule,
   } = useApp();
+  const layout = useResponsiveLayout();
 
   const isFocused = useIsFocused();
 
@@ -70,29 +87,52 @@ export default function TodayScreen() {
     return () => clearInterval(id);
   }, [isFocused, activeMemos.length, hasUpcomingReactions]);
 
-  const [todayKey, setTodayKey] = useState(() => formatLocalDateKey(Date.now()));
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        const nextKey = formatLocalDateKey(Date.now());
-        setTodayKey((prev) => (prev === nextKey ? prev : nextKey));
-      }
-    });
-    return () => sub.remove();
-  }, []);
+  const { nowMs, todayKey, syncOnFocus } = useLiveNowMs({
+    snapshotAtMs,
+    sealedCapsules,
+    activeMemos,
+    refreshAll,
+  });
+
+  // Purge newly expired pages or unlock ready capsules when returning to Today
+  useFocusEffect(syncOnFocus);
+
+  const todayDisplayDate = useMemo(() => {
+    const [y, m, d] = todayKey.split('-').map(Number);
+    return format(new Date(y, (m || 1) - 1, d || 1), 'EEEE, MMM d');
+  }, [todayKey]);
 
   const promptOfDay = useMemo(() => {
-    const dayNum = Number(todayKey.slice(-2)) || new Date().getDate();
+    const dayNum = Number(todayKey.slice(-2)) || 1;
     return DAILY_PROMPTS[dayNum % DAILY_PROMPTS.length];
   }, [todayKey]);
 
-  const contentLeftPad = settings.paperStyle === 'classic_ruled' ? 44 : 20;
+  const horizontalPad = getScreenHorizontalPadding(settings.paperStyle, {
+    maxWidth: layout.contentMaxWidth,
+    horizontalMargin: layout.screenMarginHorizontal,
+  });
+  const isTwoCol = layout.cardColumns === 2;
+
+  const featuredWrapped = useMemo(
+    () => getFeaturedTodayWrapped(archivedMemos, diaryEntries, nowMs),
+    [archivedMemos, diaryEntries, nowMs],
+  );
 
   const showPrompt =
     settings.dailyPromptEnabled && settings.lastDismissedPromptDate !== todayKey;
 
+  const firstActive = activeMemos[0] ?? null;
   const latestActive = activeMemos[activeMemos.length - 1] ?? null;
+  const defaultDiaryBook = useMemo(
+    () => diaryBooks.find((b) => b.isDefault) ?? diaryBooks[0] ?? null,
+    [diaryBooks],
+  );
   const botById = useMemo(() => new Map(squadBots.map((b) => [b.id, b])), [squadBots]);
+
+  const ringBg = latestActive?.cardBackground ?? theme.paperElevated;
+  const ringInk = latestActive?.cardBackground
+    ? getContrastInkForCard(latestActive.cardBackground)
+    : theme.primaryInk;
 
   const toggleQuickTheme = () => {
     updateSettings({
@@ -101,31 +141,28 @@ export default function TodayScreen() {
   };
 
   return (
-    <PaperBackground theme={theme} paperStyle={settings.paperStyle}>
-      <SafeAreaView style={styles.safe} edges={['top']}>
+    <PaperBackground
+      theme={theme}
+      paperStyle={settings.paperStyle}
+      canvasMaxWidth={layout.contentMaxWidth}
+    >
+      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
         <ScrollView
-          contentContainerStyle={[styles.scroll, { paddingLeft: contentLeftPad }]}
+          contentContainerStyle={[styles.scroll, horizontalPad]}
           showsVerticalScrollIndicator={false}
         >
           {/* Header */}
           <View style={styles.headerRow}>
             <View>
-              <Text
-                style={[
-                  styles.brandTitle,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
-                ]}
-              >
+              <PaperText variant="display" style={[styles.brandTitle, { color: theme.primaryInk }]}>
                 YourDay
-              </Text>
-              <Text
-                style={[
-                  styles.dateSub,
-                  { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiSemiBold },
-                ]}
+              </PaperText>
+              <PaperText
+                variant="uiSemiBold"
+                style={[styles.dateSub, { color: theme.pencilSecondary }]}
               >
-                {format(new Date(), 'EEEE, MMM d')} · Yours only
-              </Text>
+                {todayDisplayDate} · Yours only
+              </PaperText>
             </View>
             <Pressable
               onPress={toggleQuickTheme}
@@ -136,22 +173,17 @@ export default function TodayScreen() {
               ]}
             >
               {theme.mode === 'midnight_sketchpad' ? (
-                <Sun size={18} color={theme.inkAccent} />
+                <Sun size={19} color={theme.inkAccent} />
               ) : (
-                <Moon size={18} color={theme.primaryInk} />
+                <Moon size={19} color={theme.primaryInk} />
               )}
             </Pressable>
           </View>
 
           {/* Motto Strip */}
-          <Text
-            style={[
-              styles.motto,
-              { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.bodyHand },
-            ]}
-          >
+          <PaperText variant="hand" style={[styles.motto, { color: theme.pencilSecondary }]}>
             &ldquo;This app belongs to you, and for you only.&rdquo;
-          </Text>
+          </PaperText>
 
           {/* Your Ring Only + Optional Past-You Rings */}
           <ScrollView
@@ -162,8 +194,8 @@ export default function TodayScreen() {
           >
             <Pressable
               onPress={() => {
-                if (latestActive) {
-                  router.push(`/story/${latestActive.id}`);
+                if (firstActive) {
+                  router.push(`/story/${firstActive.id}`);
                 } else {
                   router.push('/composer');
                 }
@@ -182,46 +214,49 @@ export default function TodayScreen() {
                     style={styles.ringImage}
                   />
                 ) : (
-                  <View
-                    style={[
-                      styles.ringPlaceholder,
-                      {
-                        backgroundColor:
-                          latestActive?.cardBackground ?? theme.paperElevated,
-                      },
-                    ]}
-                  >
-                    <Text style={styles.ringEmoji}>
-                      {latestActive?.mood
-                        ? MOOD_OPTIONS.find((m) => m.id === latestActive.mood)?.emoji ?? '📖'
-                        : '✏️'}
-                    </Text>
+                  <View style={[styles.ringPlaceholder, { backgroundColor: ringBg }]}>
+                    {latestActive?.mood ? (
+                      <MoodSticker moodId={latestActive.mood} size={42} inkColor={ringInk} />
+                    ) : latestActive ? (
+                      <NotebookGlyph
+                        kind="notebook"
+                        size={38}
+                        inkColor={ringInk}
+                        accentColor={theme.washiYellow}
+                      />
+                    ) : (
+                      <NotebookGlyph
+                        kind="pencil"
+                        size={38}
+                        inkColor={theme.primaryInk}
+                        accentColor={theme.washiYellow}
+                      />
+                    )}
                   </View>
                 )}
               </HandDrawnRing>
-              <Text
-                style={[
-                  styles.ringLabel,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                ]}
-              >
+              <PaperText variant="uiBold" centered style={[styles.ringLabel, { color: theme.primaryInk }]}>
                 Your Day
-              </Text>
-              <Text
-                style={[
-                  styles.ringMeta,
-                  { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                ]}
+              </PaperText>
+              <PaperText
+                variant="uiRegular"
+                centered
+                style={[styles.ringMeta, { color: theme.pencilSecondary }]}
               >
                 {activeMemos.length > 0
                   ? `${activeMemos.length} active page${activeMemos.length > 1 ? 's' : ''}`
                   : 'Tap to begin'}
-              </Text>
+              </PaperText>
             </Pressable>
 
             {onThisDayMemos.length > 0 ? (
               <Pressable
-                onPress={() => router.push(`/story/${onThisDayMemos[0].id}`)}
+                onPress={() =>
+                  router.push({
+                    pathname: '/story/[id]',
+                    params: { id: onThisDayMemos[0].id, source: 'onThisDay' },
+                  })
+                }
                 style={styles.ringColumn}
               >
                 <HandDrawnRing
@@ -234,22 +269,20 @@ export default function TodayScreen() {
                     <Clock size={26} color={theme.primaryInk} />
                   </View>
                 </HandDrawnRing>
-                <Text
-                  style={[
-                    styles.ringLabel,
-                    { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                  ]}
+                <PaperText
+                  variant="uiSemiBold"
+                  centered
+                  style={[styles.ringLabel, { color: theme.primaryInk }]}
                 >
                   On This Day
-                </Text>
-                <Text
-                  style={[
-                    styles.ringMeta,
-                    { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                  ]}
+                </PaperText>
+                <PaperText
+                  variant="uiRegular"
+                  centered
+                  style={[styles.ringMeta, { color: theme.pencilSecondary }]}
                 >
-                  {onThisDayMemos.length} throwback
-                </Text>
+                  {onThisDayMemos.length} throwback{onThisDayMemos.length === 1 ? '' : 's'}
+                </PaperText>
               </Pressable>
             ) : null}
 
@@ -258,7 +291,10 @@ export default function TodayScreen() {
                 onPress={() => {
                   const first = readyCapsules[0];
                   openCapsule(first.id);
-                  router.push(`/story/${first.id}`);
+                  router.push({
+                    pathname: '/story/[id]',
+                    params: { id: first.id, source: 'single' },
+                  });
                 }}
                 style={styles.ringColumn}
               >
@@ -267,80 +303,219 @@ export default function TodayScreen() {
                     <Hourglass size={24} color={theme.primaryInk} />
                   </View>
                 </HandDrawnRing>
-                <Text
-                  style={[
-                    styles.ringLabel,
-                    { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
-                  ]}
+                <PaperText
+                  variant="uiSemiBold"
+                  centered
+                  style={[styles.ringLabel, { color: theme.primaryInk }]}
                 >
                   Capsule Ready
-                </Text>
-                <Text
-                  style={[
-                    styles.ringMeta,
-                    { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                  ]}
+                </PaperText>
+                <PaperText
+                  variant="uiRegular"
+                  centered
+                  style={[styles.ringMeta, { color: theme.pencilSecondary }]}
                 >
-                  Tap to open
-                </Text>
+                  {readyCapsules.length > 1 ? `${readyCapsules.length} ready` : 'Tap to open'}
+                </PaperText>
+              </Pressable>
+            ) : null}
+
+            {featuredWrapped ? (
+              <Pressable
+                testID="today-wrapped-ring"
+                onPress={() =>
+                  router.push({
+                    pathname: '/wrapped',
+                    params:
+                      featuredWrapped.period.kind === 'month'
+                        ? {
+                            period: 'month',
+                            year: String(featuredWrapped.period.year),
+                            month: String(featuredWrapped.period.monthIndex0 ?? 0),
+                          }
+                        : {
+                            period: 'year',
+                            year: String(featuredWrapped.period.year),
+                          },
+                  })
+                }
+                style={styles.ringColumn}
+              >
+                <HandDrawnRing
+                  size={92}
+                  active
+                  strokeColor={theme.inkAccent}
+                  secondaryColor={theme.washiYellow}
+                >
+                  <View style={[styles.ringPlaceholder, { backgroundColor: theme.washiBlush }]}>
+                    <NotebookGlyph
+                      kind="sparkle"
+                      size={28}
+                      inkColor={theme.primaryInk}
+                      accentColor={theme.washiYellow}
+                    />
+                  </View>
+                </HandDrawnRing>
+                <PaperText
+                  variant="uiSemiBold"
+                  centered
+                  style={[styles.ringLabel, { color: theme.primaryInk }]}
+                >
+                  {featuredWrapped.period.kind === 'year' ? 'YourYear' : 'YourMonth'}
+                </PaperText>
+                <PaperText
+                  variant="uiRegular"
+                  centered
+                  style={[styles.ringMeta, { color: theme.pencilSecondary }]}
+                >
+                  {featuredWrapped.period.shortLabel}
+                </PaperText>
               </Pressable>
             ) : null}
           </ScrollView>
 
-          {/* Quick-Capture Strip */}
-          <View style={styles.quickRow}>
-            <Pressable
-              onPress={() => router.push({ pathname: '/composer', params: { mode: 'photo' } })}
-              style={[
-                styles.quickBtn,
-                { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
-              ]}
-            >
-              <Camera size={18} color={theme.inkAccent} />
-              <Text
+          {/* Quick-Capture Bar: 4-across on tablets, 2x2 on phones */}
+          {layout.isTabletWidth ? (
+            <View testID="today-quick-4col" style={[styles.quickRow, styles.quickWideMargin]}>
+              <Pressable
+                onPress={() => router.push({ pathname: '/composer', params: { mode: 'photo' } })}
                 style={[
-                  styles.quickText,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
+                  styles.quickBtn,
+                  { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
                 ]}
               >
-                Photo
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => router.push({ pathname: '/composer', params: { mode: 'text' } })}
-              style={[
-                styles.quickBtn,
-                { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
-              ]}
-            >
-              <Feather size={18} color={theme.inkAccent} />
-              <Text
+                <Camera size={18} color={theme.inkAccent} />
+                <PaperText
+                  variant="uiSemiBold"
+                  style={[styles.quickText, { color: theme.primaryInk }]}
+                >
+                  Photo
+                </PaperText>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push({ pathname: '/composer', params: { mode: 'text' } })}
                 style={[
-                  styles.quickText,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
+                  styles.quickBtn,
+                  { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
                 ]}
               >
-                Text Note
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => router.push({ pathname: '/composer', params: { mode: 'checkin' } })}
-              style={[
-                styles.quickBtn,
-                { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
-              ]}
-            >
-              <Smile size={18} color={theme.inkAccent} />
-              <Text
+                <Feather size={18} color={theme.inkAccent} />
+                <PaperText
+                  variant="uiSemiBold"
+                  style={[styles.quickText, { color: theme.primaryInk }]}
+                >
+                  Text Note
+                </PaperText>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push({ pathname: '/composer', params: { mode: 'checkin' } })}
                 style={[
-                  styles.quickText,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiSemiBold },
+                  styles.quickBtn,
+                  { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
                 ]}
               >
-                Check-In
-              </Text>
-            </Pressable>
-          </View>
+                <Smile size={18} color={theme.inkAccent} />
+                <PaperText
+                  variant="uiSemiBold"
+                  style={[styles.quickText, { color: theme.primaryInk }]}
+                >
+                  Check-In
+                </PaperText>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/diary/editor',
+                    params: defaultDiaryBook ? { bookId: defaultDiaryBook.id } : {},
+                  })
+                }
+                style={[
+                  styles.quickBtn,
+                  { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+                ]}
+              >
+                <BookMarked size={18} color={theme.inkAccent} />
+                <PaperText
+                  variant="uiSemiBold"
+                  style={[styles.quickText, { color: theme.primaryInk }]}
+                >
+                  Diary
+                </PaperText>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.quickGrid}>
+              <View style={styles.quickRow}>
+                <Pressable
+                  onPress={() => router.push({ pathname: '/composer', params: { mode: 'photo' } })}
+                  style={[
+                    styles.quickBtn,
+                    { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+                  ]}
+                >
+                  <Camera size={18} color={theme.inkAccent} />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.quickText, { color: theme.primaryInk }]}
+                  >
+                    Photo
+                  </PaperText>
+                </Pressable>
+                <Pressable
+                  onPress={() => router.push({ pathname: '/composer', params: { mode: 'text' } })}
+                  style={[
+                    styles.quickBtn,
+                    { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+                  ]}
+                >
+                  <Feather size={18} color={theme.inkAccent} />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.quickText, { color: theme.primaryInk }]}
+                  >
+                    Text Note
+                  </PaperText>
+                </Pressable>
+              </View>
+              <View style={styles.quickRow}>
+                <Pressable
+                  onPress={() => router.push({ pathname: '/composer', params: { mode: 'checkin' } })}
+                  style={[
+                    styles.quickBtn,
+                    { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+                  ]}
+                >
+                  <Smile size={18} color={theme.inkAccent} />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.quickText, { color: theme.primaryInk }]}
+                  >
+                    Check-In
+                  </PaperText>
+                </Pressable>
+                <Pressable
+                  onPress={() =>
+                    router.push({
+                      pathname: '/diary/editor',
+                      params: defaultDiaryBook ? { bookId: defaultDiaryBook.id } : {},
+                    })
+                  }
+                  style={[
+                    styles.quickBtn,
+                    { backgroundColor: theme.paperElevated, borderColor: theme.ruledLine },
+                  ]}
+                >
+                  <BookMarked size={18} color={theme.inkAccent} />
+                  <PaperText
+                    variant="uiSemiBold"
+                    style={[styles.quickText, { color: theme.primaryInk }]}
+                  >
+                    Diary
+                  </PaperText>
+                </Pressable>
+              </View>
+            </View>
+          )}
 
           {/* Gentle Ignorable Prompt Card */}
           {showPrompt ? (
@@ -354,30 +529,24 @@ export default function TodayScreen() {
               <View style={styles.promptHeader}>
                 <View style={styles.promptLabelRow}>
                   <Sparkles size={14} color={theme.primaryInk} />
-                  <Text
-                    style={[
-                      styles.promptBadge,
-                      { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                    ]}
+                  <PaperText
+                    variant="uiBold"
+                    style={[styles.promptBadge, { color: theme.primaryInk }]}
                   >
                     GENTLE SPARK (OPTIONAL)
-                  </Text>
+                  </PaperText>
                 </View>
                 <Pressable
                   hitSlop={10}
+                  accessibilityLabel="Dismiss daily prompt"
                   onPress={() => updateSettings({ lastDismissedPromptDate: todayKey })}
                 >
                   <X size={16} color={theme.primaryInk} />
                 </Pressable>
               </View>
-              <Text
-                style={[
-                  styles.promptText,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                ]}
-              >
+              <PaperText variant="hand" style={[styles.promptText, { color: theme.primaryInk }]}>
                 {promptOfDay.text}
-              </Text>
+              </PaperText>
               <Pressable
                 onPress={() =>
                   router.push({
@@ -392,36 +561,30 @@ export default function TodayScreen() {
                 }
                 style={[styles.promptAction, { borderColor: theme.primaryInk }]}
               >
-                <Text
-                  style={[
-                    styles.promptActionText,
-                    { color: theme.primaryInk, fontFamily: PAPER_FONTS.uiBold },
-                  ]}
+                <PaperText
+                  variant="uiBold"
+                  style={[styles.promptActionText, { color: theme.primaryInk }]}
                 >
                   Answer on a page →
-                </Text>
+                </PaperText>
               </Pressable>
             </StickyNote>
           ) : null}
 
           {/* Active Today Pages */}
           <View style={styles.sectionHeader}>
-            <Text
-              style={[
-                styles.sectionTitle,
-                { color: theme.primaryInk, fontFamily: PAPER_FONTS.displayHand },
-              ]}
-            >
+            <PaperText variant="display" style={[styles.sectionTitle, { color: theme.primaryInk }]}>
               Today&apos;s Pages
-            </Text>
+            </PaperText>
             <Pressable
               onPress={() => router.push('/composer')}
+              hitSlop={4}
               style={[styles.addMiniBtn, { backgroundColor: theme.inkAccent }]}
             >
               <Plus size={14} color="#FDFBF7" />
-              <Text style={[styles.addMiniText, { fontFamily: PAPER_FONTS.uiBold }]}>
+              <PaperText variant="uiBold" style={styles.addMiniText}>
                 New MyDay
-              </Text>
+              </PaperText>
             </Pressable>
           </View>
 
@@ -432,30 +595,39 @@ export default function TodayScreen() {
                 { borderColor: theme.ruledLine, backgroundColor: theme.paperElevated },
               ]}
             >
-              <Text style={styles.emptyEmoji}>📓</Text>
-              <Text
-                style={[
-                  styles.emptyTitle,
-                  { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-                ]}
+              <NotebookGlyph
+                kind="notebook"
+                size={40}
+                inkColor={theme.primaryInk}
+                accentColor={theme.washiYellow}
+              />
+              <PaperText
+                variant="hand"
+                centered
+                style={[styles.emptyTitle, { color: theme.primaryInk }]}
               >
                 Your notebook page is wide open today.
-              </Text>
-              <Text
-                style={[
-                  styles.emptyBody,
-                  { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiRegular },
-                ]}
+              </PaperText>
+              <PaperText
+                variant="uiRegular"
+                centered
+                style={[styles.emptyBody, { color: theme.pencilSecondary }]}
               >
                 No feeds to scroll, no eyes judging you. Post a messy photo, a 1-line thought, or a
                 quiet check-in whenever you feel like it.
-              </Text>
+              </PaperText>
             </View>
           ) : (
-            <View style={styles.cardsStack}>
+            <View
+              style={[
+                styles.cardsStack,
+                isTwoCol && activeMemos.length > 1 && styles.cardsGrid,
+                isTwoCol && activeMemos.length === 1 && styles.singleCardWideWrap,
+              ]}
+            >
               {[...activeMemos].reverse().map((memo, index) => {
                 const visibleRx = getVisibleReactions(memo.id);
-                const moodObj = MOOD_OPTIONS.find((m) => m.id === memo.mood);
+                const totalRxCount = getVisibleReactions(memo.id, true).length;
                 const tapePalette = [
                   theme.washiYellow,
                   theme.washiSage,
@@ -465,6 +637,7 @@ export default function TodayScreen() {
                 return (
                   <Pressable
                     key={memo.id}
+                    style={isTwoCol && activeMemos.length > 1 ? styles.cardGridItem : undefined}
                     onPress={() => router.push(`/story/${memo.id}`)}
                   >
                     <PolaroidCard
@@ -472,15 +645,15 @@ export default function TodayScreen() {
                       tapeColor={tapePalette[index % tapePalette.length]}
                       caption={
                         memo.mediaUri
-                          ? memo.caption || (memo.isBurnMode ? 'Quiet vent page 🔥' : undefined)
+                          ? memo.caption || (memo.isBurnMode ? 'Quiet vent page' : undefined)
                           : memo.isBurnMode
-                            ? 'Quiet vent page 🔥'
+                            ? 'Quiet vent page'
                             : undefined
                       }
                       timestampLabel={`${format(memo.createdAt, 'h:mm a')}${
                         memo.isBurnMode ? ' · Release Mode' : ''
                       }`}
-                      moodEmoji={moodObj?.emoji}
+                      moodId={memo.mood}
                       rotateDeg={index % 2 === 0 ? -0.6 : 0.6}
                     >
                       {memo.mediaUri ? (
@@ -495,20 +668,21 @@ export default function TodayScreen() {
                             { backgroundColor: memo.cardBackground ?? theme.washiYellow },
                           ]}
                         >
-                          <Text
+                          <PaperText
+                            variant="hand"
+                            centered
                             style={[
                               styles.textCardPreviewBody,
                               {
                                 color: getContrastInkForCard(
                                   memo.cardBackground ?? theme.washiYellow,
                                 ),
-                                fontFamily: PAPER_FONTS.bodyHand,
                               },
                             ]}
                             numberOfLines={4}
                           >
                             {memo.caption || 'Quiet check-in'}
-                          </Text>
+                          </PaperText>
                         </View>
                       )}
 
@@ -516,14 +690,13 @@ export default function TodayScreen() {
                         <View style={styles.avatarStack}>
                           {visibleRx.slice(0, 4).map((rx) => {
                             const bot = botById.get(rx.botId);
-                            if (!bot) return null;
                             return (
                               <BotAvatar
                                 key={rx.id}
-                                styleId={bot.avatarStyle}
-                                seed={bot.avatarSeed}
-                                label={bot.name}
-                                bgColor={bot.avatarBgColor}
+                                styleId={bot?.avatarStyle ?? 'notionists'}
+                                seed={bot?.avatarSeed ?? rx.botId}
+                                label={bot?.name ?? 'Past Buddy'}
+                                bgColor={bot?.avatarBgColor ?? theme.washiYellow}
                                 size={24}
                                 borderColor={theme.polaroidFrame}
                                 style={styles.miniAvatar}
@@ -531,16 +704,16 @@ export default function TodayScreen() {
                             );
                           })}
                         </View>
-                        <Text
-                          style={[
-                            styles.seenLabel,
-                            { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.uiSemiBold },
-                          ]}
+                        <PaperText
+                          variant="uiSemiBold"
+                          style={[styles.seenLabel, { color: theme.pencilSecondary }]}
                         >
                           {visibleRx.length > 0
                             ? `${visibleRx.length} squad peeked · tap to open`
-                            : 'Squad flipping over soon...'}
-                        </Text>
+                            : totalRxCount > 0
+                              ? 'Squad flipping over soon...'
+                              : 'Quiet solo page · tap to open'}
+                        </PaperText>
                       </View>
                     </PolaroidCard>
                   </Pressable>
@@ -559,10 +732,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scroll: {
-    paddingLeft: 44,
-    paddingRight: 20,
-    paddingTop: 10,
-    paddingBottom: 42,
+    paddingTop: LAYOUT.screenTopPadding,
+    paddingBottom: LAYOUT.screenBottomPadding,
   },
   headerRow: {
     flexDirection: 'row',
@@ -571,35 +742,34 @@ const styles = StyleSheet.create({
   },
   brandTitle: {
     fontSize: 38,
-    lineHeight: 46,
   },
   dateSub: {
     fontSize: 13,
     marginTop: 2,
   },
   themeChip: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: TOUCH.minTarget,
+    height: TOUCH.minTarget,
+    borderRadius: RADIUS.pill,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   motto: {
     fontSize: 16,
-    marginTop: 6,
-    marginBottom: 20,
+    marginTop: SPACING.xs,
+    marginBottom: SPACING.lg,
   },
   ringsScroll: {
-    marginBottom: 22,
+    marginBottom: SPACING.lg,
   },
   ringsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     flexGrow: 1,
-    gap: 20,
-    paddingHorizontal: 4,
+    gap: SPACING.lg,
+    paddingHorizontal: SPACING.xxs,
   },
   ringColumn: {
     alignItems: 'center',
@@ -615,43 +785,47 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  ringEmoji: {
-    fontSize: 34,
-  },
   ringLabel: {
-    marginTop: 8,
+    marginTop: SPACING.xs,
     fontSize: 14,
   },
   ringMeta: {
     fontSize: 11,
     marginTop: 1,
   },
+  quickGrid: {
+    gap: SPACING.xs,
+    marginBottom: SPACING.lg,
+  },
+  quickWideMargin: {
+    marginBottom: SPACING.lg,
+  },
   quickRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 22,
+    gap: SPACING.xs,
   },
   quickBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: TOUCH.minTarget,
     gap: 6,
-    paddingVertical: 11,
-    borderRadius: 12,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
   },
   quickText: {
     fontSize: 13,
   },
   promptCard: {
-    marginBottom: 24,
+    marginBottom: SPACING.lg,
   },
   promptHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 6,
+    marginBottom: SPACING.xs,
   },
   promptLabelRow: {
     flexDirection: 'row',
@@ -664,8 +838,7 @@ const styles = StyleSheet.create({
   },
   promptText: {
     fontSize: 19,
-    lineHeight: 24,
-    marginBottom: 10,
+    marginBottom: SPACING.sm,
   },
   promptAction: {
     alignSelf: 'flex-start',
@@ -679,34 +852,32 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
+    marginBottom: SPACING.md,
   },
   sectionTitle: {
     fontSize: 28,
-    lineHeight: 36,
+    flex: 1,
   },
   addMiniBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: TOUCH.chipMinHeight,
     gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: RADIUS.pill,
   },
   addMiniText: {
     color: '#FDFBF7',
     fontSize: 12,
   },
   emptyPage: {
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
     borderStyle: 'dashed',
-    padding: 22,
+    padding: SPACING.lg,
     alignItems: 'center',
-    gap: 8,
-  },
-  emptyEmoji: {
-    fontSize: 32,
+    gap: SPACING.xs,
   },
   emptyTitle: {
     fontSize: 20,
@@ -718,31 +889,46 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   cardsStack: {
-    gap: 24,
+    gap: SPACING.lg,
+  },
+  cardsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.md,
+  },
+  singleCardWideWrap: {
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
+  },
+  cardGridItem: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    maxWidth: '49.2%',
+    minWidth: 240,
   },
   cardImage: {
     width: '100%',
     height: 220,
-    borderRadius: 4,
+    borderRadius: RADIUS.xs,
     resizeMode: 'cover',
   },
   textCardPreview: {
     minHeight: 130,
-    padding: 18,
+    padding: SPACING.md,
     justifyContent: 'center',
     alignItems: 'center',
-    borderRadius: 4,
+    borderRadius: RADIUS.xs,
   },
   textCardPreviewBody: {
     fontSize: 22,
-    lineHeight: 28,
     textAlign: 'center',
   },
   seenStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 10,
+    gap: SPACING.xs,
+    marginTop: SPACING.sm,
   },
   avatarStack: {
     flexDirection: 'row',
@@ -752,6 +938,5 @@ const styles = StyleSheet.create({
   },
   seenLabel: {
     fontSize: 12,
-    marginLeft: 6,
   },
 });

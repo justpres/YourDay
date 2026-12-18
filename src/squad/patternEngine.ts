@@ -27,17 +27,11 @@ export async function analyzeUserPatterns(
   const timeOfDay = getTimeBucketForTimestamp(nowMs);
   const nowDate = new Date(nowMs);
 
-  const countMomentsInMonth = source.countMomentsInMonth as (
-    year: number,
-    monthIndex0: number,
-    nowMs?: number,
-  ) => Promise<number>;
-
   const [recentMemos, latestTimestamp, weeklyTopicCounts, momentsThisMonth] = await Promise.all([
     source.getRecentNonBurnedMemos(5, nowMs),
     source.getLatestMemoTimestamp(nowMs),
     source.countTopicsSince(nowMs - 7 * DAY_MS, nowMs),
-    countMomentsInMonth.call(source, nowDate.getFullYear(), nowDate.getMonth(), nowMs),
+    source.countMomentsInMonth(nowDate.getFullYear(), nowDate.getMonth(), nowMs),
   ]);
 
   let consecutiveHeavyMoods = HEAVY_EMOTIONS.has(currentEmotion) ? 1 : 0;

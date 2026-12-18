@@ -3,19 +3,30 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import * as Sharing from 'expo-sharing';
 import type { SQLiteDatabase } from 'expo-sqlite';
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import { EXPIRY_DURATIONS_MS } from '@/constants';
 import {
   clearUserPin,
   getStoredPinLength,
   hasStoredPin,
+  inspectStoredPinState,
   promptBiometricUnlock,
   saveUserPin,
   shouldShowLockGate,
   verifyUserPin,
 } from '@/security/lockService';
-import { InMemoryYourDayStore, SQLiteYourDayStore } from '@/storage/database';
-import { buildLocalExportZipBytes, exportLocalBackupZip } from '@/storage/exportService';
+import {
+  formatLocalDateKey,
+  InMemoryYourDayStore,
+  matchesMemoSearch,
+  SQLiteYourDayStore,
+} from '@/storage/database';
+import {
+  applyParsedBackupArchive,
+  buildLocalExportZipBytes,
+  exportLocalBackupZip,
+  parseLocalBackupZipBytes,
+} from '@/storage/exportService';
 import { createStoragePaths, persistMediaLocally } from '@/storage/paths';
 import {
   DAY_PAPER_THEME,
@@ -63,9 +74,11 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
     expect(paths.resolveDocumentPath(resolved)).toBe(resolved);
 
     expect(() => base64ToBytes('AB\u0100D')).toThrow('Invalid base64 character');
+    expect(() => base64ToBytes('A')).toThrow('Invalid base64 length');
+    expect(() => base64ToBytes('AA=A')).toThrow('Invalid base64 padding');
   });
 
-  it('awaits async File.copy with overwrite and sanitizes filenames in persistMediaLocally', async () => {
+  it('awaits async File.copy with overwrite, falls back to bytes/write on copy failure, and sanitizes filenames', async () => {
     const copySpy = jest.spyOn(FileSystem.File.prototype, 'copy').mockResolvedValue(undefined);
     try {
       const rel = await persistMediaLocally(
@@ -77,6 +90,24 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
       expect(copySpy).toHaveBeenCalledWith(expect.anything(), { overwrite: true });
     } finally {
       copySpy.mockRestore();
+    }
+
+    // Fallback when copy rejects (e.g. Android SAF content:// provider)
+    const failingCopy = jest
+      .spyOn(FileSystem.File.prototype, 'copy')
+      .mockRejectedValue(new Error('copy failed'));
+    const bytesSpy = jest
+      .spyOn(FileSystem.File.prototype, 'bytes')
+      .mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+    const writeSpy = jest.spyOn(FileSystem.File.prototype, 'write').mockResolvedValue(undefined);
+    try {
+      const rel = await persistMediaLocally('content://media/picker/99', 'media', 'fallback.jpg');
+      expect(rel).toBe('media/fallback.jpg');
+      expect(writeSpy).toHaveBeenCalledWith(new Uint8Array([1, 2, 3, 4]));
+    } finally {
+      failingCopy.mockRestore();
+      bytesSpy.mockRestore();
+      writeSpy.mockRestore();
     }
   });
 
@@ -99,8 +130,8 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
 
     const sqliteStore = new SQLiteYourDayStore(fakeDb);
     expect(() => sqliteStore.init()).not.toThrow();
-    // Seeds 4 default squad bots + 1 bots_seeded flag + 1 default app_settings row
-    expect(runSync).toHaveBeenCalledTimes(6);
+    // Seeds 4 default squad bots + 1 bots_seeded flag + 1 default app_settings row + 1 default diary book + 1 books_seeded flag
+    expect(runSync).toHaveBeenCalledTimes(8);
     expect(withTransactionSync).toHaveBeenCalled();
 
     // If SCHEMA_SQL throws on first init, initialized flag resets so retry executes
@@ -181,17 +212,34 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
     expect(hl.memoIds).toEqual(['active-12h']);
     expect(hl.coverMemoId).toBe('active-12h');
 
-    // On This Day matches same day-of-month from a prior month/year
+    // On This Day matches same day-of-month strictly from an earlier month/year (excludes future dates)
+    const futureSameDay = createSampleMemo({
+      id: 'future-same-day',
+      createdAt: new Date(2027, 0, 7, 9, 0, 0).getTime(),
+      expiresAt: new Date(2027, 0, 8, 9, 0, 0).getTime(),
+      caption: 'Future clock-skew memo',
+    });
+    store.insertMemo(futureSameDay);
     const onThisDay = store.getOnThisDayMemos(now);
     expect(onThisDay.map((m) => m.id)).toEqual(['last-month-same-day']);
 
-    // Tag & text search filtering
+    // Tag & text search filtering (including leading '#' prefix and mood matching)
     expect(store.getAllArchivedMemos({ tag: 'matcha', nowMs: now }).map((m) => m.id)).toEqual([
+      'active-12h',
+    ]);
+    expect(store.getAllArchivedMemos({ search: '#matcha', nowMs: now }).map((m) => m.id)).toEqual([
       'active-12h',
     ]);
     expect(store.getAllArchivedMemos({ search: 'november', nowMs: now }).map((m) => m.id)).toEqual([
       'last-month-same-day',
     ]);
+    expect(matchesMemoSearch({ ...active12h, mood: 'peaceful' }, 'peaceful')).toBe(true);
+
+    // Deleting a custom bot cleans up its reaction_history
+    store.recordTemplateUsage('bot-temp', 'hs-en-01', now);
+    expect(store.getRecentTemplateIds('bot-temp', 5)).toEqual(['hs-en-01']);
+    store.deleteSquadBot('bot-temp');
+    expect(store.getRecentTemplateIds('bot-temp', 5)).toEqual([]);
 
     // InMemory mood insights parity & prototype-key safety
     const insights = store.getMoodInsights(2026, 11, now);
@@ -294,8 +342,10 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
         callOrder.push('share');
       });
     try {
-      await exportLocalBackupZip(store, { share: true, nowMs: now });
+      const res = await exportLocalBackupZip(store, { share: true, nowMs: now });
       expect(callOrder).toEqual(['write', 'share']);
+      expect(res.shared).toBe(true);
+      expect(res.zipPath).toContain(`YourDay_Backup_${formatLocalDateKey(now)}.zip`);
     } finally {
       writeSpy.mockRestore();
       shareSpy.mockRestore();
@@ -312,20 +362,24 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
   it('hashes & verifies PIN asynchronously, tracks pinLength, handles SecureStore errors, and configures biometric options', async () => {
     await clearUserPin();
     expect(await getStoredPinLength()).toBeNull();
+    expect(await inspectStoredPinState()).toEqual({ status: 'missing' });
 
     await saveUserPin('246810');
     expect(await hasStoredPin()).toBe(true);
     expect(await getStoredPinLength()).toBe(6);
+    expect(await inspectStoredPinState()).toEqual({ status: 'present', pinLength: 6 });
     expect(await verifyUserPin('246810')).toBe(true);
     expect(await verifyUserPin('123456')).toBe(false);
 
-    // SecureStore failure must return false/null rather than reject unhandled
+    // SecureStore failure must return status:'error' in inspectStoredPinState and false/null in helpers
     const getSpy = jest
       .spyOn(SecureStore, 'getItemAsync')
       .mockRejectedValueOnce(new Error('KeyStore error'))
       .mockRejectedValueOnce(new Error('KeyStore error'))
+      .mockRejectedValueOnce(new Error('KeyStore error'))
       .mockRejectedValueOnce(new Error('KeyStore error'));
     try {
+      expect(await inspectStoredPinState()).toEqual({ status: 'error' });
       expect(await hasStoredPin()).toBe(false);
       expect(await getStoredPinLength()).toBeNull();
       expect(await verifyUserPin('246810')).toBe(false);
@@ -346,5 +400,200 @@ describe('Local Storage, Expiry/Burn, Time Capsules, Export, Theme & Lock Securi
     expect(shouldShowLockGate({ biometricEnabled: false, pinEnabled: true }, true)).toBe(false);
     expect(shouldShowLockGate({ biometricEnabled: false, pinEnabled: false }, false)).toBe(false);
     await clearUserPin();
+  });
+
+  it('seeds default Diary Book, supports CRUD, search, pin sorting, last-book protection, and per-book ZIP Markdown export', () => {
+    const store = new InMemoryYourDayStore();
+    const now = new Date(2026, 11, 7, 20, 0, 0).getTime();
+
+    const initialBooks = store.getDiaryBooks();
+    expect(initialBooks).toHaveLength(1);
+    expect(initialBooks[0].title).toBe('My Daily Diary');
+    expect(initialBooks[0].isDefault).toBe(true);
+
+    // Cannot delete the last remaining diary book
+    expect(store.deleteDiaryBook(initialBooks[0].id)).toBe(false);
+
+    // Create a second custom book
+    store.saveDiaryBook({
+      id: 'book-travel',
+      title: 'Kyoto Sketches',
+      description: 'Quiet notes from trains and tea houses.',
+      coverColor: '#7F9C84',
+      coverIcon: 'compass',
+      paperStyle: 'dot_grid',
+      isDefault: false,
+      createdAt: now,
+      updatedAt: now,
+      sortOrder: 1,
+    });
+    expect(store.getDiaryBooks()).toHaveLength(2);
+
+    // Add entries across both books (one pinned, one newer unpinned)
+    store.saveDiaryEntry({
+      id: 'entry-1',
+      bookId: initialBooks[0].id,
+      title: 'Slow Sunday Reset',
+      body: 'Brewed pour-over coffee and wrote three long pages without checking notifications.',
+      createdAt: now - 3600_000,
+      updatedAt: now - 3600_000,
+      mood: 'peaceful',
+      weatherLabel: 'rainy',
+      tags: ['sunday', 'coffee'],
+      mediaUris: [],
+      isPinned: true,
+    });
+    store.saveDiaryEntry({
+      id: 'entry-2',
+      bookId: 'book-travel',
+      title: 'Kamogawa Dusk',
+      body: 'Watched the river turn amber after a long walk.',
+      createdAt: now,
+      updatedAt: now,
+      mood: 'cozy',
+      weatherLabel: 'golden_hour',
+      tags: ['kyoto'],
+      mediaUris: [],
+      isPinned: false,
+    });
+
+    // Pinned entry sorts ahead of newer unpinned entry
+    const allEntries = store.getDiaryEntries();
+    expect(allEntries.map((e) => e.id)).toEqual(['entry-1', 'entry-2']);
+
+    // Search filters by title, body, mood, or #tag
+    expect(store.getDiaryEntries({ search: '#kyoto' }).map((e) => e.id)).toEqual(['entry-2']);
+    expect(store.getDiaryEntries({ search: 'pour-over' }).map((e) => e.id)).toEqual(['entry-1']);
+    expect(
+      store.getDiaryEntries({ bookId: 'book-travel', search: 'amber' }).map((e) => e.id),
+    ).toEqual(['entry-2']);
+
+    // Export ZIP includes diaryBooks, diaryEntries, and per-book Markdown files
+    const { zipBytes, diaryEntryCount } = buildLocalExportZipBytes(store, now);
+    expect(diaryEntryCount).toBe(2);
+    const files = unzipSync(zipBytes);
+    expect(Object.keys(files)).toEqual(
+      expect.arrayContaining([
+        'yourday-journal.json',
+        'yourday-readable.md',
+        'books/my-daily-diary.md',
+        'books/kyoto-sketches.md',
+      ]),
+    );
+    const travelMd = bytesToUtf8(files['books/kyoto-sketches.md']);
+    expect(travelMd).toContain('# Kyoto Sketches');
+    expect(travelMd).toContain('Kamogawa Dusk');
+    expect(travelMd).toContain('#kyoto');
+
+    // Deleting a custom book cascades its entries cleanly
+    expect(store.deleteDiaryBook('book-travel')).toBe(true);
+    expect(store.getDiaryBooks()).toHaveLength(1);
+    expect(store.getDiaryEntries({ bookId: 'book-travel' })).toHaveLength(0);
+    expect(store.deleteDiaryEntry('entry-1')).toBe(true);
+    expect(store.getDiaryEntries()).toHaveLength(0);
+  });
+
+  it('round-trips backup ZIP export/restore safely, preserves device lock safety, rejects invalid ZIPs, and erases all local data cleanly', async () => {
+    const sourceStore = new InMemoryYourDayStore();
+    const now = Date.now();
+
+    sourceStore.saveSettings({
+      themeMode: 'midnight_sketchpad',
+      paperStyle: 'dot_grid',
+      bookshelfView: 'spines',
+      pinEnabled: true,
+      biometricEnabled: true,
+    });
+    sourceStore.insertMemo(
+      createSampleMemo({
+        id: 'restore-memo-1',
+        createdAt: now - 3600_000,
+        expiresAt: now + 86_400_000,
+        caption: 'Evening tea on the balcony',
+        mediaUri: 'media/balcony.jpg',
+        tags: ['tea'],
+      }),
+    );
+    sourceStore.saveDiaryBook({
+      id: 'book-restore',
+      title: 'Autumn Pages',
+      description: 'Quiet reflections',
+      coverColor: '#7F9C84',
+      coverIcon: 'leaf',
+      paperStyle: 'dot_grid',
+      isDefault: false,
+      createdAt: now - 2000,
+      updatedAt: now - 1000,
+      sortOrder: 1,
+    });
+    sourceStore.saveDiaryEntry({
+      id: 'diary-restore-1',
+      bookId: 'book-restore',
+      title: 'Crisp Morning',
+      body: 'Walked through the park before sunrise.',
+      createdAt: now - 1500,
+      updatedAt: now - 1000,
+      mood: 'peaceful',
+      weatherLabel: 'Cool',
+      mediaUris: ['media/balcony.jpg'],
+      tags: ['autumn'],
+      isPinned: true,
+    });
+    sourceStore.saveHighlight({
+      id: 'hl-restore-1',
+      title: 'Small Joys',
+      coverEmoji: 'chapter',
+      coverMemoId: 'restore-memo-1',
+      createdAt: now - 500,
+      memoIds: ['restore-memo-1'],
+    });
+
+    const sampleImgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02]);
+    const { zipBytes, mediaCount } = buildLocalExportZipBytes(sourceStore, now, {
+      mediaFiles: {
+        'media/balcony.jpg': sampleImgBytes,
+        '../escape.jpg': sampleImgBytes, // Must be ignored by zip-slip guard
+      },
+    });
+    expect(mediaCount).toBe(1);
+
+    const parsed = parseLocalBackupZipBytes(zipBytes);
+    expect(parsed.summary.memoCount).toBe(1);
+    expect(parsed.summary.diaryBookCount).toBe(2);
+    expect(parsed.summary.diaryEntryCount).toBe(1);
+    expect(parsed.summary.highlightCount).toBe(1);
+    expect(parsed.summary.mediaCount).toBe(1);
+    expect(Object.keys(parsed.mediaFiles)).toEqual(['media/balcony.jpg']);
+
+    // Restoring onto a fresh device with lock disabled must NOT enable lock without a local PIN
+    const targetStore = new InMemoryYourDayStore();
+    expect(targetStore.getSettings().pinEnabled).toBe(false);
+    const restored = await applyParsedBackupArchive(targetStore, parsed);
+    expect(restored.memoCount).toBe(1);
+    expect(restored.diaryBookCount).toBe(2);
+    expect(restored.diaryEntryCount).toBe(1);
+    expect(restored.mediaCount).toBe(1);
+    expect(targetStore.getMemoById('restore-memo-1')?.caption).toBe('Evening tea on the balcony');
+    expect(targetStore.getDiaryEntries({ bookId: 'book-restore' })).toHaveLength(1);
+    expect(targetStore.getHighlights().map((h) => h.id)).toEqual(['hl-restore-1']);
+    expect(targetStore.getSettings().themeMode).toBe('midnight_sketchpad');
+    expect(targetStore.getSettings().bookshelfView).toBe('spines');
+    expect(targetStore.getSettings().pinEnabled).toBe(false);
+    expect(targetStore.getSettings().biometricEnabled).toBe(false);
+
+    // Invalid archives fail cleanly with descriptive messages
+    expect(() => parseLocalBackupZipBytes(new Uint8Array(0))).toThrow(/empty/i);
+    const badZip = zipSync({ 'other.txt': new Uint8Array([65, 66]) });
+    expect(() => parseLocalBackupZipBytes(badZip)).toThrow(/yourday-journal\.json/i);
+
+    // Erasing all local data wipes user content and cleanly re-seeds defaults
+    targetStore.eraseAllLocalData();
+    expect(targetStore.getAllArchivedMemos()).toHaveLength(0);
+    expect(targetStore.getDiaryEntries()).toHaveLength(0);
+    expect(targetStore.getHighlights()).toHaveLength(0);
+    expect(targetStore.getDiaryBooks()).toHaveLength(1);
+    expect(targetStore.getDiaryBooks()[0].title).toBe('My Daily Diary');
+    expect(targetStore.getSquadBots().length).toBeGreaterThanOrEqual(3);
+    expect(targetStore.getSettings().themeMode).toBe('day_paper');
   });
 });

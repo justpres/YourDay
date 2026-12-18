@@ -1,5 +1,6 @@
 import React from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
+import { RADIUS, SPACING } from '@/theme/tokens';
 import { WashiTape } from './WashiTape';
 
 interface StickyNoteProps {
@@ -42,8 +43,8 @@ export function StickyNote({
 
 const styles = StyleSheet.create({
   note: {
-    borderRadius: 4,
-    padding: 14,
+    borderRadius: RADIUS.sm,
+    padding: SPACING.md,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,

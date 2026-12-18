@@ -1,7 +1,9 @@
 import type {
   AppSettings,
+  BookCoverIconId,
   CanonicalVisionTag,
   DailyPromptSeed,
+  DiaryBook,
   ExpiryDuration,
   LanguageVibeMeta,
   LexiconEntry,
@@ -48,34 +50,66 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   pinEnabled: false,
   blurOnBackground: true,
   discreetMode: false,
+  capsuleAlertsEnabled: true,
+  wrappedAlertsEnabled: false,
   ambientSound: 'off',
   dailyPromptEnabled: true,
   gentleReminderHour: null,
   lastDismissedPromptDate: null,
   defaultAvatarStyle: 'notionists',
+  bookshelfView: 'covers',
 };
 
 export const PAPER_STYLE_OPTIONS: readonly {
   id: PaperStyle;
   label: string;
+  shortLabel: string;
   description: string;
 }[] = [
   {
     id: 'classic_ruled',
     label: 'Classic Ruled',
+    shortLabel: 'Classic Ruled',
     description: 'Faint blue lines with a soft rose margin rule',
   },
   {
     id: 'dot_grid',
     label: 'Dot Grid',
+    shortLabel: 'Dot Grid',
     description: 'Clean bullet-journal dot matrix',
   },
   {
     id: 'blank_sketchbook',
     label: 'Blank Sketchbook',
+    shortLabel: 'Blank',
     description: 'Unlined warm paper canvas',
   },
 ];
+
+export const BOOK_COVER_ICONS: readonly { id: BookCoverIconId; label: string }[] = [
+  { id: 'book', label: 'Journal' },
+  { id: 'feather', label: 'Writing' },
+  { id: 'leaf', label: 'Calm' },
+  { id: 'moon', label: 'Night' },
+  { id: 'sun', label: 'Day' },
+  { id: 'coffee', label: 'Coffee' },
+  { id: 'heart', label: 'Heart' },
+  { id: 'star', label: 'Wins' },
+  { id: 'compass', label: 'Travel' },
+];
+
+export const DEFAULT_DIARY_BOOK: DiaryBook = {
+  id: 'book-daily-diary',
+  title: 'My Daily Diary',
+  description: 'A quiet private book for longer thoughts, reflections, and everyday stories.',
+  coverColor: '#C96B4B',
+  coverIcon: 'book',
+  paperStyle: 'classic_ruled',
+  isDefault: true,
+  createdAt: 1735689600000,
+  updatedAt: 1735689600000,
+  sortOrder: 0,
+};
 
 export const DEFAULT_SQUAD_BOTS: SquadBot[] = [
   {
@@ -193,7 +227,7 @@ export const SQUAD_VIBES: SquadVibeMeta[] = [
   {
     id: 'silent_presence',
     label: 'Silent Presence',
-    subtitle: 'Views and tiny quiet hearts only — zero text notes',
+    subtitle: 'Views and tiny quiet hearts only, with zero text notes',
     emoji: '🤍',
   },
 ];
@@ -203,18 +237,18 @@ export const LANGUAGE_VIBES: LanguageVibeMeta[] = [
     id: 'soft_english',
     label: 'Soft English',
     description: 'Warm, gentle everyday phrasing',
-    sample: 'So glad you paused to notice this 💛',
+    sample: 'So glad you paused to notice this.',
   },
   {
     id: 'taglish',
     label: 'Taglish',
     description: 'Cozy Filipino-English comfort banter',
-    sample: "Kain na, deserve mo 'yan 💛",
+    sample: "Kain na, deserve mo 'yan.",
   },
   {
     id: 'minimalist',
     label: 'Minimalist',
-    description: 'Ultra-short 1–4 word margin notes',
+    description: 'Ultra-short 1 to 4 word margin notes',
     sample: 'proud of you.',
   },
 ];
@@ -262,7 +296,7 @@ export const DAILY_PROMPTS: DailyPromptSeed[] = [
   },
   {
     id: 'prompt-sky-check',
-    text: 'Look up for five seconds — what color is the sky right now?',
+    text: 'Look up for five seconds. What color is the sky right now?',
     suggestedTag: 'sky',
     suggestedMood: 'peaceful',
   },

@@ -119,6 +119,10 @@ export function base64ToBytes(base64: string): Uint8Array {
     return new Uint8Array(0);
   }
 
+  if (cleaned.length % 4 === 1) {
+    throw new Error('Invalid base64 length');
+  }
+
   const padded =
     cleaned.length % 4 === 0
       ? cleaned
@@ -149,6 +153,10 @@ export function base64ToBytes(base64: string): Uint8Array {
 
     if (v0 < 0 || v1 < 0 || v2 === -1 || v3 === -1) {
       throw new Error('Invalid base64 character encountered');
+    }
+    const isFinalBlock = i + 4 === len;
+    if ((v2 === -2 && (!isFinalBlock || v3 !== -2)) || (v3 === -2 && !isFinalBlock)) {
+      throw new Error('Invalid base64 padding encountered');
     }
 
     const s2 = v2 === -2 ? 0 : v2;

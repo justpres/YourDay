@@ -8,25 +8,26 @@
       "ios",
       "android"
     ],
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#FDFBF7",
     "icon": "./assets/icon.png",
     "ios": {
       "bundleIdentifier": "app.yourday.notebook",
-      "supportsTablet": false,
+      "supportsTablet": true,
+      "requireFullScreen": false,
       "infoPlist": {
-        "NSCameraUsageDescription": "Capture photo and video MyDays",
-        "NSMicrophoneUsageDescription": "Record voice memo MyDays",
-        "NSPhotoLibraryUsageDescription": "Import photos and videos into YourDay",
-        "NSPhotoLibraryAddUsageDescription": "Save your memories to your library",
+        "NSCameraUsageDescription": "Capture photo MyDays",
+        "NSPhotoLibraryUsageDescription": "Import photos into YourDay",
         "NSFaceIDUsageDescription": "Unlock YourDay private notebook"
       }
     },
     "android": {
       "package": "app.yourday.notebook",
+      "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png",
         "backgroundColor": "#FDFBF7"
       },
       "permissions": [
@@ -83,18 +84,32 @@
         }
       ],
       [
+        "expo-notifications",
+        {
+          "icon": "./assets/adaptive-icon-monochrome.png",
+          "color": "#C96B4B",
+          "defaultChannel": "time-capsules",
+          "enableRemoteNotifications": false,
+          "enableBackgroundRemoteNotifications": false
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {
+            "minSdkVersion": 28,
             "buildArchs": [
               "arm64-v8a"
             ],
             "useDayNightTheme": true,
             "enableMinifyInReleaseBuilds": true,
-            "enableShrinkResourcesInReleaseBuilds": false,
-            "useLegacyPackaging": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "useLegacyPackaging": false,
             "enableBundleCompression": true,
-            "gifEnabled": false
+            "gifEnabled": false,
+            "webpEnabled": false,
+            "networkInspector": false,
+            "extraProguardRules": "-dontobfuscate\n-keep class app.yourday.notebook.** { *; }"
           }
         }
       ]
@@ -107,9 +122,9 @@
         }
       },
       "eas": {
-        "projectId": "a00f5e3c-447d-4062-bfab-495cf4dbc3d0"
+        "projectId": "b135e8f8-9355-416f-83e3-cd692a8e09e6"
       }
     },
-    "owner": "auserwithspecialneeds"
+    "owner": "justpres"
   }
 }

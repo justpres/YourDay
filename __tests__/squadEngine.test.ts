@@ -67,6 +67,13 @@ describe('4-layer non-LLM Squad Personality Engine & Offline Avatars', () => {
     const curlyNegated = analyzeSentimentAndMood({ caption: 'don\u2019t happy today' });
     expect(curlyNegated.score).toBeLessThan(0);
 
+    // Bridged negation ("not feeling happy", "hindi na pagod")
+    const bridgedNegated = analyzeSentimentAndMood({ caption: 'not feeling happy today' });
+    expect(bridgedNegated.score).toBeLessThan(0);
+    const taglishBridged = analyzeSentimentAndMood({ caption: 'hindi na pagod ngayon' });
+    expect(taglishBridged.score).toBeGreaterThan(0);
+    expect(taglishBridged.emotion).toBe('peaceful');
+
     // Regression: Object.prototype keys must never produce NaN or "undefined" emotion
     const protoCaption = analyzeSentimentAndMood({
       caption: 'Fixed a constructor toString valueOf __proto__ bug',
@@ -89,7 +96,7 @@ describe('4-layer non-LLM Squad Personality Engine & Offline Avatars', () => {
 
     const afternoon = new Date(2026, 11, 7, 15, 0, 0).getTime();
     const noFalsePositives = analyzeLocalScene({
-      caption: 'Gaming at home, feeling drained in great weather during vacation',
+      caption: 'Gaming at home, running late for me in great weather during vacation',
       mediaUri: 'media/memo-1765100000000-abc123.jpg',
       timestampMs: afternoon,
     });
@@ -309,5 +316,58 @@ describe('4-layer non-LLM Squad Personality Engine & Offline Avatars', () => {
     for (const tplId of templatesB) {
       expect(templatesA.has(tplId)).toBe(false);
     }
+  });
+
+  it('prevents language bleed across Soft English, Taglish, and Minimalist bots and gives top-affinity bot quick first view', async () => {
+    const store = new InMemoryYourDayStore();
+    const nowMs = new Date(2026, 11, 7, 15, 0, 0).getTime();
+    const pattern = await analyzeUserPatterns(store, {
+      nowMs,
+      currentEmotion: 'tired_burnt_out',
+      currentTopics: ['plant'],
+    });
+
+    // Exhaust qc-en-01 so a Soft English bot must NOT bleed into Taglish qc-tg-01 or Minimalist min-01
+    store.recordTemplateUsage('bot-milo', 'qc-en-01', nowMs - 1000);
+    const tiredMemo = makeMemo({
+      id: 'tired-1',
+      createdAt: nowMs,
+      squadVibe: 'quiet_comfort',
+      detectedEmotion: 'tired_burnt_out',
+      tags: ['plant'],
+      visionTags: ['plant'],
+    });
+
+    const miloOnly = DEFAULT_SQUAD_BOTS.filter((b) => b.id === 'bot-milo');
+    const miloRx = generateSquadReactions(tiredMemo, miloOnly, pattern, {
+      getRecentTemplateIds: (botId) => store.getRecentTemplateIds(botId, 12),
+      randomFn: () => 0.1,
+    });
+    expect(miloRx[0]?.templateId).toMatch(/^qc-en-/);
+
+    // Minimalist bot (Pip) prefers minimalist templates and never bleeds into Taglish
+    const pipOnly = DEFAULT_SQUAD_BOTS.filter((b) => b.id === 'bot-pip');
+    const pipRx = generateSquadReactions(tiredMemo, pipOnly, pattern, {
+      getRecentTemplateIds: () => [],
+      randomFn: () => 0.1,
+    });
+    expect(pipRx[0]?.templateId).toMatch(/^min-/);
+
+    // Taglish bot prefers Taglish templates over English ones
+    const taglishBot = { ...DEFAULT_SQUAD_BOTS[0], id: 'bot-tg', languageVibe: 'taglish' as const };
+    const tgRx = generateSquadReactions(tiredMemo, [taglishBot], pattern, {
+      getRecentTemplateIds: () => [],
+      randomFn: () => 0.1,
+    });
+    expect(tgRx[0]?.templateId).toMatch(/^qc-tg-/);
+
+    // Top-affinity bot (Pip for quiet_comfort + plant) should get capped <= 12s first view
+    const allRx = generateSquadReactions(tiredMemo, DEFAULT_SQUAD_BOTS, pattern, {
+      getRecentTemplateIds: () => [],
+      randomFn: () => 0.99,
+    });
+    const pipEntry = allRx.find((r) => r.botId === 'bot-pip');
+    expect(pipEntry).toBeDefined();
+    expect((pipEntry!.viewedAt - tiredMemo.createdAt) / 1000).toBeLessThanOrEqual(12);
   });
 });

@@ -16,7 +16,21 @@ interface StoredPinCredential {
 }
 
 const PIN_ITERATIONS = 10_000;
+const MIN_PIN_ITERATIONS = 1_000;
+const MAX_PIN_ITERATIONS = 500_000;
 const PBKDF2_ASYNC_TICK_MS = 10;
+
+export type StoredPinInspection =
+  | { status: 'present'; pinLength: number | null }
+  | { status: 'missing' }
+  | { status: 'error' };
+
+function parseValidPinLength(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 4 && value <= 6) {
+    return value;
+  }
+  return null;
+}
 
 function generateRandomBytes(length: number): Uint8Array {
   return Crypto.getRandomBytes(length);
@@ -54,32 +68,35 @@ export async function saveUserPin(pin: string): Promise<void> {
   await SecureStore.setItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL, JSON.stringify(payload));
 }
 
-export async function hasStoredPin(): Promise<boolean> {
+export async function inspectStoredPinState(): Promise<StoredPinInspection> {
   try {
     const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
-    return Boolean(raw);
+    if (!raw) return { status: 'missing' };
+    try {
+      const parsed = JSON.parse(raw) as StoredPinCredential;
+      if (!parsed.saltB64 || !parsed.hashB64) {
+        return { status: 'missing' };
+      }
+      return {
+        status: 'present',
+        pinLength: parseValidPinLength(parsed.pinLength),
+      };
+    } catch {
+      return { status: 'missing' };
+    }
   } catch {
-    return false;
+    return { status: 'error' };
   }
 }
 
+export async function hasStoredPin(): Promise<boolean> {
+  const state = await inspectStoredPinState();
+  return state.status === 'present';
+}
+
 export async function getStoredPinLength(): Promise<number | null> {
-  try {
-    const raw = await SecureStore.getItemAsync(SECURE_STORE_KEYS.PIN_CREDENTIAL);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredPinCredential;
-    if (
-      typeof parsed.pinLength === 'number' &&
-      Number.isInteger(parsed.pinLength) &&
-      parsed.pinLength >= 4 &&
-      parsed.pinLength <= 6
-    ) {
-      return parsed.pinLength;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  const state = await inspectStoredPinState();
+  return state.status === 'present' ? state.pinLength : null;
 }
 
 export async function verifyUserPin(candidatePin: string): Promise<boolean> {
@@ -90,7 +107,14 @@ export async function verifyUserPin(candidatePin: string): Promise<boolean> {
     if (!parsed.saltB64 || !parsed.hashB64) return false;
     const salt = base64ToBytes(parsed.saltB64);
     const expected = base64ToBytes(parsed.hashB64);
-    const actual = await derivePinHashAsync(candidatePin, salt, parsed.iterations || PIN_ITERATIONS);
+    const iterations =
+      typeof parsed.iterations === 'number' &&
+      Number.isInteger(parsed.iterations) &&
+      parsed.iterations >= MIN_PIN_ITERATIONS &&
+      parsed.iterations <= MAX_PIN_ITERATIONS
+        ? parsed.iterations
+        : PIN_ITERATIONS;
+    const actual = await derivePinHashAsync(candidatePin, salt, iterations);
     return constantTimeEqual(actual, expected);
   } catch {
     return false;

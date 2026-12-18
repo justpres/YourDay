@@ -6,6 +6,7 @@ export type PaperThemeMode = 'day_paper' | 'midnight_sketchpad' | 'system';
 export type PaperStyle = 'classic_ruled' | 'dot_grid' | 'blank_sketchbook';
 export type DiceBearStyleId = 'notionists' | 'open-peeps' | 'lorelei' | 'thumbs';
 export type AmbientSoundId = 'off' | 'rain' | 'lofi';
+export type BookshelfViewMode = 'covers' | 'spines';
 
 export type MoodId =
   | 'peaceful'
@@ -17,6 +18,44 @@ export type MoodId =
   | 'anxious'
   | 'heavy'
   | 'hungry';
+
+export type BookCoverIconId =
+  | 'book'
+  | 'feather'
+  | 'leaf'
+  | 'moon'
+  | 'sun'
+  | 'coffee'
+  | 'heart'
+  | 'star'
+  | 'compass';
+
+export interface DiaryBook {
+  id: string;
+  title: string;
+  description: string;
+  coverColor: string;
+  coverIcon: BookCoverIconId;
+  paperStyle: PaperStyle;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+  sortOrder: number;
+}
+
+export interface DiaryEntry {
+  id: string;
+  bookId: string;
+  title: string;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
+  mood?: MoodId | null;
+  weatherLabel?: string | null;
+  mediaUris: string[];
+  tags: string[];
+  isPinned: boolean;
+}
 
 export type EmotionCategory =
   | 'tired_burnt_out'
@@ -163,6 +202,8 @@ export interface HighlightCollection {
   memoIds: string[];
 }
 
+export type NotificationPermissionStatus = 'granted' | 'denied' | 'undetermined' | 'unavailable';
+
 export interface AppSettings {
   themeMode: PaperThemeMode;
   paperStyle: PaperStyle;
@@ -172,11 +213,14 @@ export interface AppSettings {
   pinEnabled: boolean;
   blurOnBackground: boolean;
   discreetMode: boolean;
+  capsuleAlertsEnabled: boolean;
+  wrappedAlertsEnabled: boolean;
   ambientSound: AmbientSoundId;
   dailyPromptEnabled: boolean;
   gentleReminderHour?: number | null; // null = off
   lastDismissedPromptDate?: string | null; // YYYY-MM-DD
   defaultAvatarStyle: DiceBearStyleId;
+  bookshelfView?: BookshelfViewMode;
 }
 
 export interface VisionAnalysisResult {
@@ -225,7 +269,41 @@ export interface ExportBundleResult {
   pdfPath?: string;
   memoCount: number;
   mediaCount: number;
+  shared?: boolean;
   createdAt: number;
+}
+
+export interface BackupArchivePayload {
+  app: 'YourDay';
+  exportedAt: string;
+  memos: MemoRecord[];
+  diaryBooks: DiaryBook[];
+  diaryEntries: DiaryEntry[];
+  reactionsByMemo: Record<string, BotReaction[]>;
+  squadBots: SquadBot[];
+  highlights: HighlightCollection[];
+  settings?: Partial<AppSettings>;
+}
+
+export interface ParsedBackupArchive {
+  payload: BackupArchivePayload;
+  mediaFiles: Record<string, Uint8Array>;
+  summary: {
+    exportedAt: string;
+    memoCount: number;
+    diaryBookCount: number;
+    diaryEntryCount: number;
+    highlightCount: number;
+    mediaCount: number;
+  };
+}
+
+export interface RestoreBackupResult {
+  memoCount: number;
+  diaryBookCount: number;
+  diaryEntryCount: number;
+  mediaCount: number;
+  restoredAt: number;
 }
 
 export interface ReelExportResult {
@@ -252,7 +330,7 @@ export interface IPatternMemoSource {
   getRecentNonBurnedMemos(limit: number, beforeMs: number): Promise<MemoRecord[]>;
   getLatestMemoTimestamp(beforeMs: number): Promise<number | null>;
   countTopicsSince(sinceMs: number, beforeMs: number): Promise<Record<string, number>>;
-  countMomentsInMonth(year: number, monthIndex0: number): Promise<number>;
+  countMomentsInMonth(year: number, monthIndex0: number, nowMs?: number): Promise<number>;
 }
 
 /** Shared avatar SVG provider contract (implemented in M2, consumed cleanly by M3/M4) */
@@ -335,4 +413,119 @@ export interface DailyPromptSeed {
 export interface LexiconEntry {
   score: number;
   emotion: EmotionCategory;
+}
+
+export type WrappedPeriodKind = 'month' | 'year';
+
+export interface WrappedPeriod {
+  kind: WrappedPeriodKind;
+  year: number;
+  monthIndex0?: number;
+  key: string; // 'YYYY-MM' for month, 'YYYY' for year
+  label: string; // e.g. 'December 2026' or '2026'
+  shortLabel: string; // e.g. 'Dec 2026' or '2026'
+  startMs: number;
+  endMs: number;
+}
+
+export interface WrappedMoodSlice {
+  moodId: MoodId;
+  label: string;
+  dotColor: string;
+  count: number;
+  percentage: number;
+}
+
+export interface WrappedMonthBar {
+  monthIndex0: number;
+  shortLabel: string;
+  count: number;
+  ratio: number;
+}
+
+export interface WrappedFeaturedPhoto {
+  memoId: string;
+  mediaUri: string;
+  createdAt: number;
+  mood?: MoodId | null;
+}
+
+export interface WrappedBuddySpotlight {
+  botId: string;
+  name: string;
+  avatarStyle: DiceBearStyleId;
+  avatarSeed: string;
+  avatarBgColor: string;
+  languageVibe: LanguageVibe;
+  reactionCount: number;
+  closingNote: string;
+}
+
+export interface WrappedChapterEra {
+  id: string;
+  title: string;
+  subtitle: string;
+  accentKey: 'washiYellow' | 'washiSage' | 'washiBlush' | 'washiSky';
+}
+
+export interface WrappedPeriodSummary {
+  period: WrappedPeriod;
+  totalPages: number;
+  totalMoments: number;
+  totalDiaryEntries: number;
+  activeDaysCount: number;
+}
+
+export interface WrappedReport {
+  period: WrappedPeriod;
+  generatedAt: number;
+  hasContent: boolean;
+  totalMoments: number;
+  totalDiaryEntries: number;
+  totalPages: number;
+  activeDaysCount: number;
+  totalWordsWritten: number;
+  photoCount: number;
+  moodPalette: WrappedMoodSlice[];
+  dominantMood: WrappedMoodSlice | null;
+  topTags: { tag: string; count: number }[];
+  chapterEra: WrappedChapterEra;
+  mostActiveDayOfWeek: string | null;
+  mostActiveTimeOfDay: TimeOfDayBucket | null;
+  lightestDayOfWeek: string | null;
+  lightestTimeOfDay: TimeOfDayBucket | null;
+  monthlyActivity: WrappedMonthBar[];
+  peakMonthName: string | null;
+  featuredPhotos: WrappedFeaturedPhoto[];
+  topSquadBuddy: WrappedBuddySpotlight | null;
+}
+
+export interface AnonymizedWrappedSummary {
+  periodKey: string;
+  periodKind: WrappedPeriodKind;
+  periodLabel: string;
+  totalMoments: number;
+  totalDiaryEntries: number;
+  totalPages: number;
+  activeDaysCount: number;
+  totalWordsWritten: number;
+  photoCount: number;
+  dominantMoodLabel: string | null;
+  moodPalette: {
+    label: string;
+    dotColor: string;
+    percentage: number;
+    count: number;
+  }[];
+  topTags: { tag: string; count: number }[];
+  chapterEraTitle: string;
+  chapterEraSubtitle: string;
+  mostActiveDayOfWeek: string | null;
+  mostActiveTimeOfDay: TimeOfDayBucket | null;
+  lightestDayOfWeek: string | null;
+  lightestTimeOfDay: TimeOfDayBucket | null;
+  peakMonthName: string | null;
+  monthlyActivity: WrappedMonthBar[];
+  topBuddyName: string | null;
+  topBuddyReactionCount: number;
 }

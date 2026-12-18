@@ -1,7 +1,9 @@
 import React from 'react';
-import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import { PAPER_FONTS } from '@/theme/tokens';
-import type { PaperThemeTokens } from '@/types';
+import { StyleSheet, View, type ViewStyle } from 'react-native';
+import { MoodSticker } from '@/components/icons/PaperStickers';
+import { RADIUS, SPACING } from '@/theme/tokens';
+import type { MoodId, PaperThemeTokens } from '@/types';
+import { PaperText } from './PaperText';
 import { WashiTape } from './WashiTape';
 
 interface PolaroidCardProps {
@@ -10,7 +12,7 @@ interface PolaroidCardProps {
   caption?: string;
   maxCaptionLines?: number;
   timestampLabel?: string;
-  moodEmoji?: string | null;
+  moodId?: MoodId | null;
   rotateDeg?: number;
   style?: ViewStyle;
   children: React.ReactNode;
@@ -22,7 +24,7 @@ export function PolaroidCard(props: PolaroidCardProps) {
     tapeColor,
     caption,
     timestampLabel,
-    moodEmoji,
+    moodId,
     rotateDeg = -0.8,
     style,
     children,
@@ -47,30 +49,26 @@ export function PolaroidCard(props: PolaroidCardProps) {
       <View style={styles.mediaSlot}>{children}</View>
       <View style={styles.footer}>
         {caption ? (
-          <Text
-            style={[
-              styles.caption,
-              { color: theme.primaryInk, fontFamily: PAPER_FONTS.bodyHand },
-            ]}
+          <PaperText
+            variant="hand"
+            style={[styles.caption, { color: theme.primaryInk }]}
             numberOfLines={resolvedMaxCaptionLines}
           >
             {caption}
-          </Text>
+          </PaperText>
         ) : null}
         <View style={styles.metaRow}>
           {timestampLabel ? (
-            <Text
-              style={[
-                styles.timestamp,
-                { color: theme.pencilSecondary, fontFamily: PAPER_FONTS.displayHand },
-              ]}
+            <PaperText
+              variant="display"
+              style={[styles.timestamp, { color: theme.pencilSecondary }]}
             >
               {timestampLabel}
-            </Text>
+            </PaperText>
           ) : (
             <View />
           )}
-          {moodEmoji ? <Text style={styles.mood}>{moodEmoji}</Text> : null}
+          {moodId ? <MoodSticker moodId={moodId} size={22} inkColor={theme.primaryInk} /> : null}
         </View>
       </View>
     </View>
@@ -79,10 +77,10 @@ export function PolaroidCard(props: PolaroidCardProps) {
 
 const styles = StyleSheet.create({
   frame: {
-    borderRadius: 6,
+    borderRadius: RADIUS.xs,
     borderWidth: 1,
-    padding: 12,
-    paddingBottom: 16,
+    padding: SPACING.sm,
+    paddingBottom: SPACING.md,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.1,
@@ -96,27 +94,23 @@ const styles = StyleSheet.create({
     zIndex: 4,
   },
   mediaSlot: {
-    borderRadius: 4,
+    borderRadius: RADIUS.xs,
     overflow: 'hidden',
   },
   footer: {
-    marginTop: 10,
-    gap: 4,
+    marginTop: SPACING.sm,
+    gap: SPACING.xxs,
   },
   caption: {
     fontSize: 18,
-    lineHeight: 23,
   },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 2,
+    marginTop: SPACING.xxs,
   },
   timestamp: {
-    fontSize: 17,
-  },
-  mood: {
     fontSize: 18,
   },
 });

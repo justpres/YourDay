@@ -2,31 +2,71 @@ import { Directory, File, Paths } from 'expo-file-system';
 import type { IStoragePaths } from '@/types';
 import { toForwardSlashPath } from '@/utils/bytes';
 
+const FALLBACK_DOCUMENT_DIR = 'file:///yourday-documents/';
+const FALLBACK_CACHE_DIR = 'file:///yourday-cache/';
+
 function ensureTrailingSlash(uri: string): string {
   const normalized = toForwardSlashPath(uri);
   return normalized.endsWith('/') ? normalized : `${normalized}/`;
 }
 
+function readNativeDirUri(getter: () => string | null | undefined): string | null {
+  try {
+    const uri = getter();
+    if (typeof uri === 'string' && uri.trim().length > 0) {
+      return ensureTrailingSlash(uri.trim());
+    }
+  } catch {
+    // Native FileSystem may not be ready during early module evaluation
+  }
+  return null;
+}
+
 export function createStoragePaths(): IStoragePaths {
-  const documentDir = ensureTrailingSlash(Paths.document?.uri ?? 'file:///yourday-documents/');
-  const cacheDir = ensureTrailingSlash(Paths.cache?.uri ?? 'file:///yourday-cache/');
+  let cachedDocumentDir: string | null = null;
+  let cachedCacheDir: string | null = null;
+
+  const getDocumentDir = (): string => {
+    if (cachedDocumentDir) return cachedDocumentDir;
+    const resolved = readNativeDirUri(() => Paths.document?.uri);
+    if (resolved) {
+      cachedDocumentDir = resolved;
+      return resolved;
+    }
+    return FALLBACK_DOCUMENT_DIR;
+  };
+
+  const getCacheDir = (): string => {
+    if (cachedCacheDir) return cachedCacheDir;
+    const resolved = readNativeDirUri(() => Paths.cache?.uri);
+    if (resolved) {
+      cachedCacheDir = resolved;
+      return resolved;
+    }
+    return FALLBACK_CACHE_DIR;
+  };
 
   return {
-    documentDir,
-    cacheDir,
+    get documentDir(): string {
+      return getDocumentDir();
+    },
+    get cacheDir(): string {
+      return getCacheDir();
+    },
     resolveDocumentPath(relativePath: string): string {
       if (!relativePath) return '';
       if (relativePath.startsWith('file://') || relativePath.startsWith('content://')) {
         return relativePath;
       }
       const cleanRel = toForwardSlashPath(relativePath).replace(/^\/+/, '');
-      return `${documentDir}${cleanRel}`;
+      return `${getDocumentDir()}${cleanRel}`;
     },
     toRelativeDocumentPath(uriOrPath: string): string {
       if (!uriOrPath) return '';
       const normalized = toForwardSlashPath(uriOrPath);
-      if (normalized.startsWith(documentDir)) {
-        return normalized.slice(documentDir.length).replace(/^\/+/, '');
+      const docDir = getDocumentDir();
+      if (normalized.startsWith(docDir)) {
+        return normalized.slice(docDir.length).replace(/^\/+/, '');
       }
       return normalized.replace(/^\/+/, '');
     },
@@ -61,13 +101,22 @@ export async function persistMediaLocally(
   subdir: 'media' | 'thumbs' | 'audio',
   filename: string,
 ): Promise<string> {
+  const safeName = sanitizeFilename(filename);
   try {
-    const safeName = sanitizeFilename(filename);
     const targetDir = ensureLocalSubdir(subdir);
     const src = new File(sourceUri);
     const dest = new File(targetDir, safeName);
     if (src.uri !== dest.uri) {
-      await src.copy(dest, { overwrite: true });
+      try {
+        await src.copy(dest, { overwrite: true });
+      } catch {
+        // Fallback for Android SAF/Photo Picker content:// URIs when direct copy fails
+        const rawBytes = await src.bytes();
+        if (rawBytes.length === 0) {
+          throw new Error('Source media returned 0 bytes');
+        }
+        await dest.write(rawBytes);
+      }
     }
     return `${subdir}/${safeName}`;
   } catch {
@@ -85,5 +134,45 @@ export function deleteLocalMediaFile(relativeOrAbsolutePath: string | null | und
     }
   } catch {
     // Best-effort cleanup for already-removed media
+  }
+}
+
+export async function writeLocalMediaBytes(
+  relativePath: string,
+  bytes: Uint8Array,
+): Promise<string | null> {
+  const normalized = toForwardSlashPath(relativePath).replace(/^\/+/, '');
+  const match = normalized.match(/^(media|thumbs|audio)\/([^/]+)$/);
+  if (!match || bytes.length === 0) {
+    return null;
+  }
+  const subdir = match[1] as 'media' | 'thumbs' | 'audio';
+  const safeName = sanitizeFilename(match[2]);
+  try {
+    const targetDir = ensureLocalSubdir(subdir);
+    const dest = new File(targetDir, safeName);
+    await dest.write(bytes);
+    return `${subdir}/${safeName}`;
+  } catch {
+    return null;
+  }
+}
+
+export function clearAllLocalMediaDirs(): void {
+  const subdirs: ('media' | 'thumbs' | 'audio' | 'exports')[] = [
+    'media',
+    'thumbs',
+    'audio',
+    'exports',
+  ];
+  for (const subdir of subdirs) {
+    try {
+      const dir = new Directory(Paths.document, subdir);
+      if (dir.exists) {
+        dir.delete();
+      }
+    } catch {
+      // Best-effort cleanup under mocked or sandboxed filesystems
+    }
   }
 }

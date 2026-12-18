@@ -12,8 +12,8 @@ const SCENE_KEYWORDS: Record<CanonicalVisionTag, string[]> = {
   desk: ['desk', 'laptop', 'work', 'study', 'coding', 'notebook', 'journal', 'notes', 'office', 'homework'],
   plant: ['plant', 'flower', 'leaf', 'garden', 'tree', 'park', 'green', 'bloom'],
   outdoor: ['walk', 'beach', 'street', 'sunny', 'breeze', 'outside', 'hike', 'commute', 'park'],
-  selfie: ['selfie', 'fit', 'outfit', 'ootd', 'mirror', 'hair', 'smile', 'me'],
-  night: ['night', 'midnight', '2am', '3am', 'late', 'dark', 'lamp', 'bed', 'moonlight'],
+  selfie: ['selfie', 'fit check', 'outfit', 'ootd', 'mirror', 'portrait', 'smile'],
+  night: ['night', 'midnight', '2am', '3am', 'late night', 'staying up late', 'dark', 'lamp', 'bed', 'moonlight'],
 };
 
 function escapeRegExp(value: string): string {
